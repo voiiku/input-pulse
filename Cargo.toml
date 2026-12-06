@@ -1,6 +1,6 @@
 [package]
 name = "input-pulse"
-version = "0.1.2"
+version = "0.2.0-preview.1"
 edition = "2024"
 license = "MIT"
 description = "Periodically send input to matching windows or GNU screen sessions"
@@ -17,19 +17,11 @@ include = [
 keywords = ["automation", "input", "window", "screen"]
 categories = ["command-line-utilities", "os"]
 
-[features]
-default = ["cli"]
-cli = ["dep:chrono"]
-
-[[bin]]
-name = "input-pulse"
-required-features = ["cli"]
-
 [dependencies]
 chrono = { version = "0.4.45", default-features = false, features = [
     "clock",
     "std",
-], optional = true }
+] }
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3.9", features = [
@@ -41,8 +33,8 @@ winapi = { version = "0.3.9", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = { version = "0.13.2", default-features = false }
+x11rb = { version = "0.14.0", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = { version = "0.25.0", features = ["elcapitan"] }
-libc = "0.2.183"
+libc = "0.2.191"

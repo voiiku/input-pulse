@@ -2,7 +2,7 @@ mod cli;
 
 fn main() {
     if let Err(error) = cli::run() {
-        eprintln!("Application error: {error}");
+        eprintln!("Error: {error}");
         std::process::exit(1);
     }
 }

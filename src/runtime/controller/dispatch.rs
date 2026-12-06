@@ -1,61 +1,65 @@
+use super::stop::StopToken;
+use crate::RunEvent;
 use crate::runtime::{
-    clipboard, input_actions,
+    input::{
+        actions::{self, InputAction, PasteMode},
+        clipboard,
+    },
     screen::{self, ScreenSessionInfo},
     window::{self, WindowInfo},
 };
-use crate::{RunEvent, StopToken};
 use std::time::Duration;
 
-pub fn execute_for_windows(
+pub fn send_to_windows(
     windows: &[WindowInfo],
-    actions: &[input_actions::InputAction],
-    simulated_key_delay: Duration,
-    stop: &StopToken,
-    on_event: &mut impl FnMut(RunEvent),
-) -> Result<(), String> {
-    if stop.is_stop_requested() {
-        return Ok(());
-    }
-    let actions = input_actions::resolve_paste(
-        actions,
-        input_actions::PasteMode::EachCycle,
-        clipboard::read_text,
-    )?;
-    execute_targets(
-        windows.iter().map(|window| (window.title.as_str(), window)),
-        stop,
-        on_event,
-        |window| window::send_command(window, &actions, simulated_key_delay),
-    )
-}
-
-pub fn execute_for_screen_sessions(
-    sessions: &[ScreenSessionInfo],
-    actions: &[input_actions::InputAction],
+    actions: &[InputAction],
     input_delay: Duration,
     stop: &StopToken,
     on_event: &mut impl FnMut(RunEvent),
 ) -> Result<(), String> {
+    with_cycle_actions(actions, stop, |actions| {
+        send_to_targets(
+            windows.iter().map(|window| (window.title.as_str(), window)),
+            stop,
+            on_event,
+            |window| window::send_input(window, actions, input_delay),
+        )
+    })
+}
+
+pub fn send_to_screen_sessions(
+    sessions: &[ScreenSessionInfo],
+    actions: &[InputAction],
+    input_delay: Duration,
+    stop: &StopToken,
+    on_event: &mut impl FnMut(RunEvent),
+) -> Result<(), String> {
+    with_cycle_actions(actions, stop, |actions| {
+        let input = screen::render_terminal_input(actions, input_delay)?;
+        send_to_targets(
+            sessions
+                .iter()
+                .map(|session| (session.name.as_str(), session)),
+            stop,
+            on_event,
+            |session| screen::send_input(session, &input, input_delay),
+        )
+    })
+}
+
+fn with_cycle_actions(
+    actions: &[InputAction],
+    stop: &StopToken,
+    dispatch: impl FnOnce(&[InputAction]) -> Result<(), String>,
+) -> Result<(), String> {
     if stop.is_stop_requested() {
         return Ok(());
     }
-    let actions = input_actions::resolve_paste(
-        actions,
-        input_actions::PasteMode::EachCycle,
-        clipboard::read_text,
-    )?;
-    let input = screen::render_actions(&actions, input_delay)?;
-    execute_targets(
-        sessions
-            .iter()
-            .map(|session| (session.name.as_str(), session)),
-        stop,
-        on_event,
-        |session| screen::send_command(session, &input, input_delay),
-    )
+    let actions = actions::resolve_paste(actions, PasteMode::EachCycle, clipboard::read_text)?;
+    dispatch(&actions)
 }
 
-fn execute_targets<'a, T: 'a>(
+fn send_to_targets<'a, T: 'a>(
     targets: impl IntoIterator<Item = (&'a str, &'a T)>,
     stop: &StopToken,
     on_event: &mut impl FnMut(RunEvent),
@@ -92,15 +96,15 @@ fn execute_targets<'a, T: 'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{RunEvent, execute_targets};
-    use crate::StopToken;
+    use super::StopToken;
+    use super::{RunEvent, send_to_targets};
 
     #[test]
     fn finishes_current_target_but_skips_remaining_targets() {
         let stop = StopToken::new();
         let mut events = Vec::new();
         let mut sent = Vec::new();
-        execute_targets(
+        send_to_targets(
             [("one", &1), ("two", &2)],
             &stop,
             &mut |event| events.push(event),
@@ -127,7 +131,7 @@ mod tests {
     #[test]
     fn stop_does_not_hide_delivery_errors() {
         let stop = StopToken::new();
-        let error = execute_targets([("one", &()), ("two", &())], &stop, &mut |_| {}, |_| {
+        let error = send_to_targets([("one", &()), ("two", &())], &stop, &mut |_| {}, |_| {
             stop.request_stop();
             Err("delivery failed".into())
         })
@@ -143,7 +147,7 @@ mod tests {
                 stop.request_stop();
             }
             let mut events = Vec::new();
-            execute_targets(
+            send_to_targets(
                 [("one", &())],
                 &stop,
                 &mut |event| {
@@ -163,9 +167,9 @@ mod tests {
     fn reports_each_target_and_keeps_failures_visible() {
         let targets = [("one", false), ("two", true), ("three", false)];
         let mut events = Vec::new();
-        let error = execute_targets(
+        let error = send_to_targets(
             targets.iter().map(|(name, fail)| (*name, fail)),
-            &crate::StopToken::new(),
+            &StopToken::new(),
             &mut |event| events.push(event),
             |fail| if *fail { Err("failed".into()) } else { Ok(()) },
         )

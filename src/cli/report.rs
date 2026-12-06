@@ -23,7 +23,7 @@ pub fn show_event(event: RunEvent) {
             println!("\nSearching for matching targets...");
         }
         RunEvent::NoTargetFound => {
-            println!("\nNo matching target found; scanning will continue...")
+            println!("\nNo matching target found, continue...")
         }
         RunEvent::MatchingTargets {
             count,

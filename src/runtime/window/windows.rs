@@ -1,16 +1,66 @@
 #[cfg(target_os = "windows")]
-use super::discovery::WindowInfo;
-use crate::runtime::input_actions::Modifier;
+use super::WindowInfo;
+use crate::runtime::input::actions::Modifier;
 #[cfg(target_os = "windows")]
-use crate::runtime::input_actions::{InputAction, Key};
+use crate::runtime::input::actions::{InputAction, Key};
 #[cfg(target_os = "windows")]
 use std::time::Duration;
 
 #[cfg(target_os = "windows")]
-pub(crate) fn send_command(
+pub(crate) fn find_windows(title_match: &str) -> Result<Vec<WindowInfo>, String> {
+    use winapi::shared::minwindef::{BOOL, LPARAM};
+    use winapi::shared::windef::HWND;
+    use winapi::um::winuser::EnumWindows;
+
+    struct SearchContext {
+        windows: Vec<WindowInfo>,
+        title_match: String,
+    }
+
+    unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        use winapi::shared::minwindef::TRUE;
+        use winapi::um::winuser::{GetWindowTextW, IsWindowVisible};
+
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return TRUE;
+            }
+
+            let mut title: [u16; 512] = [0; 512];
+            let len = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
+            if len > 0 {
+                let title = String::from_utf16_lossy(&title[..len as usize]);
+                let context = &mut *(lparam as *mut SearchContext);
+                if title.contains(context.title_match.as_str()) {
+                    context.windows.push(WindowInfo {
+                        handle: hwnd as usize,
+                        title,
+                    });
+                }
+            }
+
+            TRUE
+        }
+    }
+
+    let mut context = SearchContext {
+        windows: Vec::new(),
+        title_match: title_match.to_owned(),
+    };
+    unsafe {
+        EnumWindows(
+            Some(enum_windows_proc),
+            &mut context as *mut SearchContext as LPARAM,
+        );
+    }
+    Ok(context.windows)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn send_input(
     window: &WindowInfo,
     actions: &[InputAction],
-    simulated_key_delay: Duration,
+    input_delay: Duration,
 ) -> Result<(), String> {
     use winapi::shared::minwindef::{LPARAM, WPARAM};
     use winapi::shared::windef::HWND;
@@ -88,7 +138,7 @@ pub(crate) fn send_command(
         Ok(())
     };
 
-    super::dispatch_actions(actions, simulated_key_delay, post_character, send_key)
+    super::dispatch_actions(actions, input_delay, post_character, send_key)
 }
 
 #[cfg(target_os = "windows")]

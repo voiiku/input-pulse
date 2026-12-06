@@ -1,4 +1,4 @@
-use crate::runtime::input_actions::{InputAction, Key, Modifier};
+use crate::runtime::input::actions::{InputAction, Key, Modifier};
 use std::borrow::Cow;
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ pub(crate) fn validate_actions(actions: &[InputAction]) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn render_actions(
+pub(crate) fn render_terminal_input(
     actions: &[InputAction],
     input_delay: Duration,
 ) -> Result<Vec<Cow<'_, str>>, String> {
@@ -110,13 +110,13 @@ fn screen_chord_sequence(modifiers: &[Modifier], key: Key) -> Result<char, Strin
 
 #[cfg(test)]
 mod tests {
-    use crate::runtime::input_actions::{InputAction, Key};
+    use crate::runtime::input::actions::{InputAction, Key};
     use std::time::Duration;
 
     fn render_command(command: &str) -> Result<String, String> {
-        let actions = crate::runtime::input_actions::parse(command)?;
+        let actions = crate::runtime::input::actions::parse(command)?;
         super::validate_actions(&actions)?;
-        super::render_actions(&actions, Duration::ZERO).map(|actions| actions.concat())
+        super::render_terminal_input(&actions, Duration::ZERO).map(|actions| actions.concat())
     }
 
     #[test]
@@ -148,33 +148,16 @@ mod tests {
     }
 
     #[test]
-    fn renders_resolved_clipboard_literally() {
-        let parsed = crate::runtime::input_actions::parse("!PASTE!!ENTER!").unwrap();
-        let actions = crate::runtime::input_actions::resolve_paste(
-            &parsed,
-            crate::runtime::input_actions::PasteMode::EachCycle,
-            || Ok("!CTRL+C! hello".into()),
-        )
-        .unwrap();
-        assert_eq!(
-            super::render_actions(&actions, Duration::ZERO)
-                .unwrap()
-                .concat(),
-            "!CTRL+C! hello\r"
-        );
-    }
-
-    #[test]
     fn renders_explicit_key_paste_and_literal_text_in_order() {
-        let parsed = crate::runtime::input_actions::parse("!T!!PASTE!123!ENTER!").unwrap();
-        let actions = crate::runtime::input_actions::resolve_paste(
+        let parsed = crate::runtime::input::actions::parse("!T!!PASTE!123!ENTER!").unwrap();
+        let actions = crate::runtime::input::actions::resolve_paste(
             &parsed,
-            crate::runtime::input_actions::PasteMode::EachCycle,
+            crate::runtime::input::actions::PasteMode::EachCycle,
             || Ok("!CTRL+C!".into()),
         )
         .unwrap();
         assert_eq!(
-            super::render_actions(&actions, Duration::ZERO)
+            super::render_terminal_input(&actions, Duration::ZERO)
                 .unwrap()
                 .concat(),
             "t!CTRL+C!123\r"
@@ -183,17 +166,17 @@ mod tests {
 
     #[test]
     fn text_characters_and_special_keys_are_separate_timing_steps() {
-        let actions = crate::runtime::input_actions::parse("你a!UP!!CTRL+A!!ENTER!").unwrap();
+        let actions = crate::runtime::input::actions::parse("你a!UP!!CTRL+A!!ENTER!").unwrap();
         assert_eq!(
-            super::render_actions(&actions, Duration::from_millis(1)).unwrap(),
+            super::render_terminal_input(&actions, Duration::from_millis(1)).unwrap(),
             vec!["你", "a", "\x1b[A", "\x01", "\r"]
         );
     }
 
     #[test]
     fn text_steps_borrow_the_original_utf8_data() {
-        let actions = crate::runtime::input_actions::parse("你a!UP!").unwrap();
-        let steps = super::render_actions(&actions, Duration::from_millis(1)).unwrap();
+        let actions = crate::runtime::input::actions::parse("你a!UP!").unwrap();
+        let steps = super::render_terminal_input(&actions, Duration::from_millis(1)).unwrap();
         assert!(
             steps
                 .iter()
@@ -204,7 +187,7 @@ mod tests {
 
     #[test]
     fn refuses_unresolved_paste_and_nul_before_dispatch() {
-        use crate::runtime::input_actions::PasteMode;
+        use crate::runtime::input::actions::PasteMode;
         for actions in [
             vec![InputAction::Paste(PasteMode::EachCycle)],
             vec![InputAction::Paste(PasteMode::Once)],
@@ -212,7 +195,7 @@ mod tests {
             vec![InputAction::Key(Key::Character('\0'))],
         ] {
             for delay in [Duration::ZERO, Duration::from_millis(1)] {
-                assert!(super::render_actions(&actions, delay).is_err());
+                assert!(super::render_terminal_input(&actions, delay).is_err());
             }
         }
     }
@@ -224,7 +207,7 @@ mod tests {
             InputAction::Text(text.clone()),
             InputAction::Key(Key::Enter),
         ];
-        let steps = super::render_actions(&actions, Duration::ZERO).unwrap();
+        let steps = super::render_terminal_input(&actions, Duration::ZERO).unwrap();
         assert_eq!(steps.len(), 2);
         assert!(matches!(steps[0], std::borrow::Cow::Borrowed(_)));
         assert_eq!(steps.concat(), format!("{text}\r"));

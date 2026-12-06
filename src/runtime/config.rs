@@ -1,5 +1,5 @@
 use crate::runtime::{
-    input_actions::{self, InputAction, Modifier},
+    input::actions::{self as input_actions, InputAction, Modifier},
     screen,
 };
 use std::time::Duration;
@@ -22,8 +22,7 @@ pub enum TargetMode {
 /// `!PASTE_ONCE!` captures clipboard text at the start of each run and reuses it.
 ///
 /// Input settings must be supplied explicitly; this type does not implement
-/// [`Default`]. CLI process options default to `false` in [`Self::new`] and
-/// are not acted on by the library's [`crate::InputPulse`] worker.
+/// [`Default`].
 ///
 /// ```compile_fail
 /// use input_pulse::InputPulseConfig;
@@ -46,16 +45,10 @@ pub struct InputPulseConfig {
     pub execution_interval_seconds: u64,
     /// Delay after each key action and text character, in seconds.
     pub input_delay_seconds: f64,
-    /// Request CLI help; [`crate::InputPulse`] does not interpret this field. The CLI
-    /// can use a non-runnable help-only configuration when no target is supplied.
-    pub help: bool,
-    /// Request CLI background execution; [`crate::InputPulse`] does not interpret this field.
-    pub background: bool,
 }
 
 impl InputPulseConfig {
     /// Constructs and validates a configuration with explicitly supplied input settings.
-    /// The CLI-only `help` and `background` flags are initialized to `false`.
     ///
     /// This does not check platform prerequisites. Since fields are public,
     /// call [`Self::validate`] again after changing them; [`crate::InputPulse::new`]
@@ -72,7 +65,6 @@ impl InputPulseConfig {
     ///     0.05,
     /// )?;
     /// assert_eq!(config.input_delay_seconds, 0.05);
-    /// assert!(!config.help && !config.background);
     /// # Ok::<(), String>(())
     /// ```
     pub fn new(
@@ -88,20 +80,20 @@ impl InputPulseConfig {
             command: command.into(),
             execution_interval_seconds,
             input_delay_seconds,
-            help: false,
-            background: false,
         };
-        validate_config(&config)?;
+        validate_config_and_parse_actions(&config)?;
         Ok(config)
     }
 
     /// Validates the target and command before starting a run.
     pub fn validate(&self) -> Result<(), String> {
-        validate_config(self).map(|_| ())
+        validate_config_and_parse_actions(self).map(|_| ())
     }
 }
 
-pub(crate) fn validate_config(config: &InputPulseConfig) -> Result<Vec<InputAction>, String> {
+pub(crate) fn validate_config_and_parse_actions(
+    config: &InputPulseConfig,
+) -> Result<Vec<InputAction>, String> {
     if config.target_match.trim().is_empty() {
         return Err("target match must not be empty".to_owned());
     }
@@ -127,7 +119,7 @@ pub(crate) fn validate_config(config: &InputPulseConfig) -> Result<Vec<InputActi
 
 #[cfg(test)]
 mod tests {
-    use super::{InputPulseConfig, TargetMode, validate_config};
+    use super::{InputPulseConfig, TargetMode, validate_config_and_parse_actions};
 
     fn config(target_mode: TargetMode, target_match: &str, command: &str) -> InputPulseConfig {
         InputPulseConfig {
@@ -136,8 +128,6 @@ mod tests {
             command: command.to_owned(),
             execution_interval_seconds: 60,
             input_delay_seconds: 0.05,
-            help: false,
-            background: false,
         }
     }
 
@@ -156,8 +146,6 @@ mod tests {
         assert_eq!(config.command, "!T!/home fishing!ENTER!");
         assert_eq!(config.execution_interval_seconds, 90);
         assert_eq!(config.input_delay_seconds, 0.12);
-        assert!(!config.help);
-        assert!(!config.background);
         assert!(InputPulseConfig::new(TargetMode::Window, "", "hello", 60, 0.05).is_err());
         assert!(
             InputPulseConfig::new(TargetMode::Window, "target", "!UNKNOWN!", 60, 0.05).is_err()
@@ -178,33 +166,18 @@ mod tests {
     }
 
     #[test]
-    fn cli_flags_do_not_change_library_validation() {
-        let mut config =
-            InputPulseConfig::new(TargetMode::Window, "target", "hello", 60, 0.05).unwrap();
-        config.help = true;
-        config.background = true;
-        assert!(config.validate().is_ok());
-        config.command.clear();
-        assert!(config.validate().is_err());
-    }
-
-    #[test]
-    fn simulated_key_target_accepts_unicode_text_fallback() {
-        let config = config(TargetMode::Window, "target", "/帮助");
-        assert!(validate_config(&config).is_ok());
-    }
-
-    #[test]
-    fn screen_session_mode_accepts_utf8_commands() {
-        let config = config(TargetMode::ScreenSession, "target", "/帮助");
-        assert!(validate_config(&config).is_ok());
+    fn both_target_modes_accept_unicode_text() {
+        for target_mode in [TargetMode::Window, TargetMode::ScreenSession] {
+            let config = config(target_mode, "target", "/帮助");
+            assert!(validate_config_and_parse_actions(&config).is_ok());
+        }
     }
 
     #[test]
     fn paste_token_validates_for_both_targets_without_reading_clipboard() {
         for target_mode in [TargetMode::Window, TargetMode::ScreenSession] {
             let config = config(target_mode, "target", "!PASTE_ONCE!!PASTE!!ENTER!");
-            assert!(validate_config(&config).is_ok());
+            assert!(validate_config_and_parse_actions(&config).is_ok());
         }
     }
 
@@ -212,13 +185,15 @@ mod tests {
     fn rejects_empty_commands() {
         for command in ["", "   "] {
             let config = config(TargetMode::Window, "target", command);
-            assert!(validate_config(&config).is_err());
+            assert!(validate_config_and_parse_actions(&config).is_err());
         }
     }
 
     #[test]
     fn rejects_empty_target_matches() {
-        assert!(validate_config(&config(TargetMode::Window, "", "hello")).is_err());
+        assert!(
+            validate_config_and_parse_actions(&config(TargetMode::Window, "", "hello")).is_err()
+        );
     }
 
     #[test]
@@ -226,7 +201,10 @@ mod tests {
         for delay in [-1.0, f64::NAN, f64::INFINITY, 1e300] {
             let mut config = config(TargetMode::Window, "target", "!ENTER!");
             config.input_delay_seconds = delay;
-            assert!(validate_config(&config).is_err(), "delay: {delay}");
+            assert!(
+                validate_config_and_parse_actions(&config).is_err(),
+                "delay: {delay}"
+            );
         }
     }
 
@@ -234,19 +212,18 @@ mod tests {
     fn accepts_commands_with_special_characters() {
         let command = "echo $(id); [keepalive]";
         let config = config(TargetMode::ScreenSession, "target", command);
-        assert!(validate_config(&config).is_ok());
-        assert_eq!(config.command, command);
+        assert!(validate_config_and_parse_actions(&config).is_ok());
     }
 
     #[test]
     fn screen_session_mode_rejects_non_terminal_chords() {
         let config = config(TargetMode::ScreenSession, "target", "!ALT+X!");
-        assert!(validate_config(&config).is_err());
+        assert!(validate_config_and_parse_actions(&config).is_err());
     }
 
     #[test]
     fn window_mode_accepts_best_effort_modifier_chords() {
         let config = config(TargetMode::Window, "target", "!CTRL+V!!ENTER!");
-        assert!(validate_config(&config).is_ok());
+        assert!(validate_config_and_parse_actions(&config).is_ok());
     }
 }

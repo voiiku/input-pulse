@@ -1,4 +1,3 @@
-mod discovery;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -6,14 +5,18 @@ mod macos;
 #[cfg(any(test, target_os = "windows"))]
 mod windows;
 
-pub(crate) use discovery::{WindowInfo, find_windows};
+#[derive(Debug, Clone)]
+pub(crate) struct WindowInfo {
+    pub handle: usize,
+    pub title: String,
+}
 
 #[cfg(target_os = "linux")]
-pub(crate) use linux::send_command;
+pub(crate) use linux::{find_windows, send_input};
 #[cfg(target_os = "macos")]
-pub(crate) use macos::send_command;
+pub(crate) use macos::{find_windows, send_input};
 #[cfg(target_os = "windows")]
-pub(crate) use windows::send_command;
+pub(crate) use windows::{find_windows, send_input};
 
 #[cfg(target_os = "linux")]
 fn x11_error(error: impl std::fmt::Display) -> String {
@@ -22,15 +25,15 @@ fn x11_error(error: impl std::fmt::Display) -> String {
 
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 fn dispatch_actions(
-    actions: &[super::input_actions::InputAction],
+    actions: &[super::input::actions::InputAction],
     delay: std::time::Duration,
     mut send_character: impl FnMut(char) -> Result<(), String>,
     mut send_key: impl FnMut(
-        super::input_actions::Key,
-        &[super::input_actions::Modifier],
+        super::input::actions::Key,
+        &[super::input::actions::Modifier],
     ) -> Result<(), String>,
 ) -> Result<(), String> {
-    use super::input_actions::InputAction;
+    use super::input::actions::InputAction;
 
     for action in actions {
         match action {
@@ -57,7 +60,7 @@ fn dispatch_actions(
 #[cfg(test)]
 mod tests {
     use super::{
-        super::input_actions::{InputAction, Key, Modifier},
+        super::input::actions::{InputAction, Key, Modifier},
         dispatch_actions,
     };
     use std::{
@@ -113,7 +116,7 @@ mod tests {
         assert!(
             dispatch_actions(
                 &[InputAction::Paste(
-                    super::super::input_actions::PasteMode::EachCycle
+                    super::super::input::actions::PasteMode::EachCycle
                 )],
                 Duration::ZERO,
                 |_| Ok(()),

@@ -6,7 +6,7 @@ use std::time::Duration;
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 const SCREEN_STUFF_CHUNK_BYTES: usize = 512;
 
-pub fn send_command(
+pub fn send_input(
     session: &ScreenSessionInfo,
     input: &[Cow<'_, str>],
     delay: Duration,

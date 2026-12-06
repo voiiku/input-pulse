@@ -1,11 +1,83 @@
-use super::discovery::WindowInfo;
-use crate::runtime::input_actions::{InputAction, Key, Modifier};
+use super::WindowInfo;
+use crate::runtime::input::actions::{InputAction, Key, Modifier};
 use std::time::Duration;
 
-pub(crate) fn send_command(
+pub(crate) fn find_windows(title_match: &str) -> Result<Vec<WindowInfo>, String> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt};
+
+    let (connection, screen_num) = x11rb::connect(None).map_err(super::x11_error)?;
+    let root = connection.setup().roots[screen_num].root;
+
+    let atom = |name: &[u8]| -> Result<Atom, String> {
+        connection
+            .intern_atom(false, name)
+            .map_err(super::x11_error)?
+            .reply()
+            .map(|reply| reply.atom)
+            .map_err(super::x11_error)
+    };
+
+    let client_list_atom = atom(b"_NET_CLIENT_LIST")?;
+    let client_windows = connection
+        .get_property(false, root, client_list_atom, AtomEnum::WINDOW, 0, 4096)
+        .map_err(super::x11_error)?
+        .reply()
+        .map_err(super::x11_error)?
+        .value32()
+        .map(|windows| windows.collect::<Vec<_>>())
+        .unwrap_or_default();
+
+    let windows = if client_windows.is_empty() {
+        connection
+            .query_tree(root)
+            .map_err(super::x11_error)?
+            .reply()
+            .map_err(super::x11_error)?
+            .children
+    } else {
+        client_windows
+    };
+
+    let net_wm_name_atom = atom(b"_NET_WM_NAME")?;
+    let utf8_string_atom = atom(b"UTF8_STRING")?;
+
+    let mut matching_windows = Vec::new();
+    for window in windows {
+        let title_reply = connection
+            .get_property(false, window, net_wm_name_atom, utf8_string_atom, 0, 1024)
+            .map_err(super::x11_error)?
+            .reply()
+            .map_err(super::x11_error)?;
+        let title = if title_reply.value.is_empty() {
+            connection
+                .get_property(false, window, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 1024)
+                .map_err(super::x11_error)?
+                .reply()
+                .map_err(super::x11_error)?
+                .value
+        } else {
+            title_reply.value
+        };
+        let title = String::from_utf8_lossy(&title)
+            .trim_matches(char::from(0))
+            .to_owned();
+
+        if !title.is_empty() && title.contains(title_match) {
+            matching_windows.push(WindowInfo {
+                handle: window as usize,
+                title,
+            });
+        }
+    }
+
+    Ok(matching_windows)
+}
+
+pub(crate) fn send_input(
     window: &WindowInfo,
     actions: &[InputAction],
-    simulated_key_delay: Duration,
+    input_delay: Duration,
 ) -> Result<(), String> {
     use std::thread;
     use x11rb::connection::Connection;
@@ -55,7 +127,7 @@ pub(crate) fn send_command(
                 .map_err(super::x11_error)?;
         }
         connection.flush().map_err(super::x11_error)?;
-        thread::sleep(simulated_key_delay);
+        thread::sleep(input_delay);
     }
     Ok(())
 }
@@ -169,7 +241,7 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated X11 server and INPUT_PULSE_TEST_X11_DISPLAY"]
     fn x11_delivers_to_target_without_changing_focus() {
-        use super::{WindowInfo, send_command};
+        use super::{WindowInfo, send_input};
         use std::{env, time::Duration};
         use x11rb::{
             COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME,
@@ -233,7 +305,7 @@ mod tests {
                 .unwrap()
                 .check()
                 .unwrap();
-            send_command(
+            send_input(
                 &WindowInfo {
                     handle: target as usize,
                     title: String::new(),
@@ -275,7 +347,7 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated X11 server and INPUT_PULSE_TEST_X11_DISPLAY"]
     fn x11_sends_to_every_window_with_the_same_title() {
-        use crate::{RunEvent, runtime::executor};
+        use crate::{RunEvent, runtime::controller::dispatch};
         use std::{env, time::Duration};
         use x11rb::{
             COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME,
@@ -344,11 +416,11 @@ mod tests {
                 .any(|window| window.handle == second as usize)
         );
         let mut events = Vec::new();
-        executor::execute_for_windows(
+        dispatch::send_to_windows(
             &windows,
             &[InputAction::Text("ab".into())],
             Duration::ZERO,
-            &crate::StopToken::new(),
+            &crate::runtime::controller::stop::StopToken::new(),
             &mut |event| events.push(event),
         )
         .unwrap();

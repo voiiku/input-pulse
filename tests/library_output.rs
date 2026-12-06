@@ -126,67 +126,64 @@ esac
         }
     }
 
-    #[cfg(feature = "cli")]
-    {
-        let output = Command::new(env!("CARGO_BIN_EXE_input-pulse"))
-            .args(["screen", "input-pulse-output-test", "status!ENTER!", "60"])
-            .env(MODE, "version_failure")
-            .env("PATH", &path)
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains(VERSION_STDOUT));
-        assert!(stderr.contains(VERSION_STDERR));
-        assert!(!stderr.contains("Usage:"));
-        assert!(output.stdout.is_empty());
+    let output = Command::new(env!("CARGO_BIN_EXE_input-pulse"))
+        .args(["screen", "input-pulse-output-test", "status!ENTER!", "60"])
+        .env(MODE, "version_failure")
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(VERSION_STDOUT));
+    assert!(stderr.contains(VERSION_STDERR));
+    assert!(!stderr.contains("Usage:"));
+    assert!(output.stdout.is_empty());
 
-        let output = Command::new(env!("CARGO_BIN_EXE_input-pulse"))
-            .args([
-                "--background",
-                "screen",
-                "input-pulse-output-test",
-                "status!ENTER!",
-                "60",
-            ])
-            .env(MODE, "version_failure")
-            .env("PATH", &path)
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains(VERSION_STDERR));
-        assert!(output.stdout.is_empty());
+    let output = Command::new(env!("CARGO_BIN_EXE_input-pulse"))
+        .args([
+            "--background",
+            "screen",
+            "input-pulse-output-test",
+            "status!ENTER!",
+            "60",
+        ])
+        .env(MODE, "version_failure")
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains(VERSION_STDERR));
+    assert!(output.stdout.is_empty());
 
-        let output = Command::new(env!("CARGO_BIN_EXE_input-pulse"))
-            .args(["screen", "input-pulse-output-test", "status!ENTER!", "60"])
-            .env(MODE, "delivery_failure")
-            .env("PATH", &path)
-            .env("INPUT_PULSE_VERSION_LOG", fixture.0.join("version-count"))
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stdout.contains("Sending input"));
-        assert!(!stdout.contains(VERSION_STDOUT));
-        assert!(!stderr.contains(VERSION_STDERR));
-        assert!(stderr.contains(DELIVERY_STDOUT));
-        assert!(stderr.contains(DELIVERY_STDERR));
-        assert_eq!(
-            fs::read_to_string(fixture.0.join("version-count")).unwrap(),
-            "check\n"
-        );
+    let output = Command::new(env!("CARGO_BIN_EXE_input-pulse"))
+        .args(["screen", "input-pulse-output-test", "status!ENTER!", "60"])
+        .env(MODE, "delivery_failure")
+        .env("PATH", &path)
+        .env("INPUT_PULSE_VERSION_LOG", fixture.0.join("version-count"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("Sending input"));
+    assert!(!stdout.contains(VERSION_STDOUT));
+    assert!(!stderr.contains(VERSION_STDERR));
+    assert!(stderr.contains(DELIVERY_STDOUT));
+    assert!(stderr.contains(DELIVERY_STDERR));
+    assert_eq!(
+        fs::read_to_string(fixture.0.join("version-count")).unwrap(),
+        "check\n"
+    );
 
-        let output = Command::new(env!("CARGO_BIN_EXE_input-pulse"))
-            .args(["screen", "input-pulse-output-test", "status!ENTER!", "60"])
-            .env(MODE, "list_failure")
-            .env("PATH", &path)
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains(LIST_ERROR));
-        assert!(!String::from_utf8_lossy(&output.stdout).contains("No matching target found"));
-    }
+    let output = Command::new(env!("CARGO_BIN_EXE_input-pulse"))
+        .args(["screen", "input-pulse-output-test", "status!ENTER!", "60"])
+        .env(MODE, "list_failure")
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains(LIST_ERROR));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("No matching target found"));
 }
 
 fn run_probe(mode: &str) {

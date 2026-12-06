@@ -1,11 +1,59 @@
-use super::discovery::WindowInfo;
-use crate::runtime::input_actions::{InputAction, Key, Modifier};
+use super::WindowInfo;
+use crate::runtime::input::actions::{InputAction, Key, Modifier};
 use std::time::Duration;
 
-pub(crate) fn send_command(
+pub(crate) fn find_windows(title_match: &str) -> Result<Vec<WindowInfo>, String> {
+    use std::process::Command;
+
+    let script = r#"
+tell application "System Events"
+    set outputText to ""
+    repeat with currentProcess in (every process whose background only is false)
+        try
+            set processId to unix id of currentProcess
+            set processWindows to windows of currentProcess
+            repeat with windowIndex from 1 to count of processWindows
+                set windowTitle to name of window windowIndex of currentProcess
+                set outputText to outputText & (processId as text) & tab & (windowIndex as text) & tab & windowTitle & linefeed
+    end repeat
+        end try
+        end repeat
+    return outputText
+end tell
+"#;
+
+    let output = Command::new("/usr/bin/osascript")
+        .args(["-e", script])
+        .output()
+        .map_err(|error| format!("macOS automation failed while enumerating windows: {error}"))?;
+    if !output.status.success() {
+        let details = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(format!(
+            "macOS automation failed while enumerating windows; grant Accessibility, Automation, and Input Monitoring permissions to the host application ({details})"
+        ));
+    }
+    let stdout = String::from_utf8(output.stdout)
+        .map_err(|error| format!("macOS window list was not valid UTF-8: {error}"))?;
+
+    Ok(stdout
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(3, '\t');
+            let process_id = fields.next()?.parse::<usize>().ok()?;
+            let _window_index = fields.next()?.parse::<usize>().ok()?;
+            let title = fields.next()?.trim_end_matches('\r');
+            (!title.is_empty() && title.contains(title_match)).then(|| WindowInfo {
+                handle: process_id,
+                title: title.to_owned(),
+            })
+        })
+        .collect())
+}
+
+pub(crate) fn send_input(
     window: &WindowInfo,
     actions: &[InputAction],
-    simulated_key_delay: Duration,
+    input_delay: Duration,
 ) -> Result<(), String> {
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
@@ -15,7 +63,7 @@ pub(crate) fn send_command(
 
     super::dispatch_actions(
         actions,
-        simulated_key_delay,
+        input_delay,
         |character| post_macos_character(&source, process_id, character),
         |key, modifiers| post_macos_action(&source, process_id, key, modifiers),
     )

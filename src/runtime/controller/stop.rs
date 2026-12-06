@@ -33,7 +33,7 @@ impl StopToken {
         *self.state.requested.lock().expect("stop state poisoned")
     }
 
-    pub(crate) fn wait(&self, duration: Duration) -> bool {
+    pub(crate) fn wait_for_stop(&self, duration: Duration) -> bool {
         let requested = self.state.requested.lock().expect("stop state poisoned");
         let (requested, _) = self
             .state
@@ -57,7 +57,7 @@ mod tests {
         clone.request_stop();
         token.request_stop();
         assert!(clone.is_stop_requested());
-        assert!(token.wait(Duration::from_secs(60)));
+        assert!(token.wait_for_stop(Duration::from_secs(60)));
         assert!(!StopToken::new().is_stop_requested());
     }
 
@@ -73,7 +73,8 @@ mod tests {
                 let done = done_tx.clone();
                 thread::spawn(move || {
                     started.send(()).unwrap();
-                    done.send(token.wait(Duration::from_secs(60))).unwrap();
+                    done.send(token.wait_for_stop(Duration::from_secs(60)))
+                        .unwrap();
                 })
             })
             .collect();
@@ -93,7 +94,7 @@ mod tests {
     fn wait_times_out_without_requesting_stop() {
         let token = StopToken::new();
         let started = Instant::now();
-        assert!(!token.wait(Duration::from_millis(10)));
+        assert!(!token.wait_for_stop(Duration::from_millis(10)));
         assert!(started.elapsed() >= Duration::from_millis(10));
         assert!(!token.is_stop_requested());
     }

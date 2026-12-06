@@ -298,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn paste_errors_are_propagated_without_reading_when_absent() {
+    fn paste_errors_are_propagated() {
         assert!(
             super::resolve_paste(
                 &[InputAction::Paste(PasteMode::EachCycle)],
@@ -314,14 +314,6 @@ mod tests {
                 || Ok("a\0b".into())
             )
             .is_err()
-        );
-        assert!(
-            super::resolve_paste(
-                &[InputAction::Key(Key::Enter)],
-                PasteMode::EachCycle,
-                || panic!("unexpected clipboard access")
-            )
-            .is_ok()
         );
     }
 

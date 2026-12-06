@@ -2,18 +2,18 @@ mod parse;
 mod report;
 
 use input_pulse::{InputPulse, InputPulseConfig, TargetMode};
-use parse::parse_cli_arguments;
+use parse::{CliArguments, parse_cli_arguments};
 use std::process::{Command, Stdio};
 
 const USAGE: &str = "Usage:
   input-pulse [options] <target> <target-match> <command> <interval-seconds> [key-delay-seconds]
 
-Interval:
-  interval-seconds  Wait between input cycles.
-
 Targets:
   window  Send input to every visible window whose title contains <target-match>.
   screen  Send terminal input and supported tokens to matching GNU screen sessions.
+
+Interval:
+  interval-seconds  Wait between input cycles.
 
 Input delay:
   key-delay-seconds  Wait after each key or text character (default: 0.05).
@@ -26,18 +26,18 @@ Options must precede <target>.
 Check https://github.com/voiiku/input-pulse for more information.";
 
 pub fn run() -> Result<(), String> {
-    let config = parse_cli_arguments(std::env::args().skip(1))?;
-    if config.help {
-        println!("{USAGE}");
-        return Ok(());
-    }
-    if config.background {
-        input_pulse::check_platform_support(config.target_mode)?;
-        start_background(&config)?;
-    } else {
-        let mut pulse = InputPulse::new(config)?;
-        pulse.start(report::show_event)?;
-        pulse.wait()?;
+    match parse_cli_arguments(std::env::args().skip(1))? {
+        CliArguments::Help => println!("{USAGE}"),
+        CliArguments::Run { config, background } => {
+            if background {
+                input_pulse::check_platform_support(config.target_mode)?;
+                start_background(&config)?;
+            } else {
+                let mut pulse = InputPulse::new(config)?;
+                pulse.start(report::show_event)?;
+                pulse.wait()?;
+            }
+        }
     }
     Ok(())
 }
@@ -94,21 +94,25 @@ fn arguments_for_child(config: &InputPulseConfig) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{arguments_for_child, parse_cli_arguments};
+    use super::{CliArguments, arguments_for_child, parse_cli_arguments};
     use input_pulse::{InputPulseConfig, TargetMode};
 
     #[test]
     fn background_child_arguments_reconstruct_window_configuration() {
-        let mut config =
+        let config =
             InputPulseConfig::new(TargetMode::Window, "Editor", "--help!ENTER!", 60, 0.12).unwrap();
-        config.background = true;
         let arguments = arguments_for_child(&config);
         assert_eq!(
             arguments,
             vec!["window", "Editor", "--help!ENTER!", "60", "0.12"]
         );
-        let child = parse_cli_arguments(arguments).unwrap();
-        assert!(!child.help && !child.background);
+        let CliArguments::Run {
+            config: child,
+            background: false,
+        } = parse_cli_arguments(arguments).unwrap()
+        else {
+            panic!("expected foreground child")
+        };
         assert_eq!(child.target_mode, config.target_mode);
         assert_eq!(child.target_match, config.target_match);
         assert_eq!(child.command, config.command);
@@ -121,7 +125,7 @@ mod tests {
 
     #[test]
     fn background_screen_arguments_preserve_input_delay() {
-        let mut config = InputPulseConfig::new(
+        let config = InputPulseConfig::new(
             TargetMode::ScreenSession,
             "worker",
             "status!ENTER!",
@@ -129,14 +133,18 @@ mod tests {
             0.12,
         )
         .unwrap();
-        config.background = true;
         let arguments = arguments_for_child(&config);
         assert_eq!(
             arguments,
             vec!["screen", "worker", "status!ENTER!", "90", "0.12"]
         );
-        let child = parse_cli_arguments(arguments).unwrap();
-        assert!(!child.help && !child.background);
+        let CliArguments::Run {
+            config: child,
+            background: false,
+        } = parse_cli_arguments(arguments).unwrap()
+        else {
+            panic!("expected foreground child")
+        };
         assert_eq!(child.command, config.command);
         assert_eq!(
             child.execution_interval_seconds,

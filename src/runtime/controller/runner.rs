@@ -1,22 +1,94 @@
-use crate::{InputPulseConfig, RunEvent, StopToken, TargetMode};
+use crate::runtime::config::validate_config_and_parse_actions;
+use crate::{InputPulseConfig, RunEvent, TargetMode};
 use std::time::{Duration, Instant};
 
-use super::{executor, input_actions::InputAction, screen, window};
+use super::{dispatch, stop::StopToken};
+use crate::runtime::{
+    input::{
+        actions::{self, InputAction, PasteMode},
+        clipboard,
+    },
+    screen, window,
+};
 
-const WAIT_POLL_INTERVAL: Duration = Duration::from_secs(1);
+const WAIT_PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
 
-pub(crate) fn run_cycles(
+pub(crate) fn run(
+    config: InputPulseConfig,
+    stop: &StopToken,
+    mut on_event: impl FnMut(RunEvent),
+) -> Result<(), String> {
+    if stop.is_stop_requested() {
+        return Ok(());
+    }
+    let actions = validate_config_and_parse_actions(&config)?;
+    if stop.is_stop_requested() {
+        return Ok(());
+    }
+
+    let warning_characters = command_warning_characters(&config.command);
+    if !warning_characters.is_empty() {
+        on_event(RunEvent::CommandSafetyWarning {
+            characters: warning_characters,
+        });
+    }
+    if actions
+        .iter()
+        .any(|action| matches!(action, InputAction::Paste(_)))
+    {
+        on_event(RunEvent::ClipboardSafetyWarning);
+    }
+    if stop.is_stop_requested() {
+        return Ok(());
+    }
+    let actions = actions::resolve_paste(&actions, PasteMode::Once, clipboard::read_text)?;
+    if stop.is_stop_requested() {
+        return Ok(());
+    }
+    on_event(RunEvent::Started);
+    run_cycles(&config, &actions, stop, &mut on_event)
+}
+
+fn command_warning_characters(command: &str) -> Vec<char> {
+    command
+        .chars()
+        .filter(|character| {
+            matches!(
+                character,
+                '\n' | '\r'
+                    | '|'
+                    | '&'
+                    | ';'
+                    | '<'
+                    | '>'
+                    | '$'
+                    | '('
+                    | ')'
+                    | '`'
+                    | '\\'
+                    | '"'
+                    | '\''
+                    | '{'
+                    | '}'
+                    | '*'
+                    | '?'
+            )
+        })
+        .collect()
+}
+
+fn run_cycles(
     config: &InputPulseConfig,
     actions: &[InputAction],
     stop: &StopToken,
     on_event: &mut impl FnMut(RunEvent),
 ) -> Result<(), String> {
-    let mut count = 0;
+    let mut completed_cycles = 0;
     loop {
         if stop.is_stop_requested() {
             return Ok(());
         }
-        let executed = match config.target_mode {
+        let matched_targets = match config.target_mode {
             TargetMode::Window => {
                 let windows = window::find_windows(&config.target_match)?;
                 if stop.is_stop_requested() {
@@ -26,7 +98,7 @@ pub(crate) fn run_cycles(
                     false
                 } else {
                     report_matches(windows.len(), config.execution_interval_seconds, on_event);
-                    executor::execute_for_windows(
+                    dispatch::send_to_windows(
                         &windows,
                         actions,
                         Duration::from_secs_f64(config.input_delay_seconds),
@@ -45,7 +117,7 @@ pub(crate) fn run_cycles(
                     false
                 } else {
                     report_matches(sessions.len(), config.execution_interval_seconds, on_event);
-                    executor::execute_for_screen_sessions(
+                    dispatch::send_to_screen_sessions(
                         &sessions,
                         actions,
                         Duration::from_secs_f64(config.input_delay_seconds),
@@ -59,10 +131,10 @@ pub(crate) fn run_cycles(
         if stop.is_stop_requested() {
             return Ok(());
         }
-        if executed {
-            count += 1;
+        if matched_targets {
+            completed_cycles += 1;
             on_event(RunEvent::ExecutionCount {
-                count,
+                count: completed_cycles,
                 interval_seconds: config.execution_interval_seconds,
             });
         } else {
@@ -98,10 +170,10 @@ fn wait_for_next_cycle(
             elapsed_seconds: elapsed.as_secs(),
             interval_seconds,
         });
-        if stop.wait(
+        if stop.wait_for_stop(
             execution_interval
                 .saturating_sub(elapsed)
-                .min(WAIT_POLL_INTERVAL),
+                .min(WAIT_PROGRESS_INTERVAL),
         ) {
             return;
         }
@@ -111,6 +183,22 @@ fn wait_for_next_cycle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pre_stopped_run_skips_initialization_and_events() {
+        let config = InputPulseConfig::new(TargetMode::Window, "unused", "x", 60, 0.0).unwrap();
+        let stop = StopToken::new();
+        stop.request_stop();
+        run(config, &stop, |_| panic!("already stopped")).unwrap();
+    }
+
+    #[test]
+    fn identifies_command_warning_characters() {
+        assert_eq!(
+            command_warning_characters("echo $(id);"),
+            vec!['$', '(', ')', ';']
+        );
+    }
 
     #[test]
     fn stop_from_waiting_callback_returns_without_sleeping() {
@@ -129,7 +217,7 @@ mod tests {
                 ..
             }
         ));
-        assert!(started.elapsed() < WAIT_POLL_INTERVAL);
+        assert!(started.elapsed() < WAIT_PROGRESS_INTERVAL);
     }
 
     #[test]

@@ -1,7 +1,6 @@
 # Input Pulse
 
 Input Pulse is a CLI and library that sends input to targets at regular intervals.
-![Window](/docs/assets/demo1.gif) 
 
 Window input does not intentionally activate the target.
 Applications may ignore synthetic input, so successful dispatch does not guarantee receipt.
@@ -29,7 +28,7 @@ Avoid session names ending in a tab followed by a timestamp-like field, which `s
 Download a binary from [GitHub Releases](https://github.com/voiiku/input-pulse/releases), or install the CLI from [crates.io](https://crates.io/crates/input-pulse):
 
 ```sh
-cargo install input-pulse
+cargo install input-pulse --version '=0.2.0-preview.1'
 ```
 
 Ensure Cargo's binary directory is on `PATH`.
@@ -62,11 +61,11 @@ No Enter or newline is added automatically; include `!ENTER!` when needed.
 
 ### Library usage
 
-Add the library without CLI dependencies:
+Add the library:
 
 ```toml
 [dependencies]
-input-pulse = { version = "0.1.1", default-features = false }
+input-pulse = "0.2.0-preview.1"
 ```
 
 ```rust
@@ -85,7 +84,7 @@ fn main() -> Result<(), String> {
 ```
 
 `InputPulseConfig::new` requires all input settings.
-`start(on_event)` launches a background worker; callbacks must be `Send + 'static`.
+`start(on_event)` checks platform support before launching a background worker; callbacks must be `Send + 'static`.
 Use `|_| {}` to ignore events. The library does not write to stdout or stderr.
 `is_running()` reports thread liveness, not successful input delivery.
 
@@ -95,7 +94,6 @@ Both return worker errors or panics; call either before restarting or dropping t
 Dropping only requests a stop without waiting. System calls and callbacks cannot be
 interrupted, so stopping may take time; use a blocking task in async hosts.
 
-The `help` and `background` fields are CLI-only.
 See the runnable [window](examples/window.rs) and [screen](examples/screen.rs) examples.
 
 ### Special input actions
@@ -171,4 +169,4 @@ DISPLAY=:0 input-pulse window "Firefox" '123' 3
 
 This project is licensed under the [MIT License](LICENSE).
 
-Third-party licenses are listed in [THIRD-PARTY-LICENSES.html](https://github.com/voiiku/input-pulse/blob/main/THIRD-PARTY-LICENSES.html).
+Third-party licenses are listed in [THIRD-PARTY-NOTICES.html](https://github.com/voiiku/input-pulse/blob/main/THIRD-PARTY-NOTICES.html).

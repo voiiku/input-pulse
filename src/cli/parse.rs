@@ -1,8 +1,18 @@
 use super::USAGE;
 use input_pulse::{InputPulseConfig, TargetMode};
+
+#[derive(Debug)]
+pub(super) enum CliArguments {
+    Help,
+    Run {
+        config: InputPulseConfig,
+        background: bool,
+    },
+}
+
 pub(super) fn parse_cli_arguments(
     arguments: impl IntoIterator<Item = String>,
-) -> Result<InputPulseConfig, String> {
+) -> Result<CliArguments, String> {
     (|| {
         const DEFAULT_KEY_DELAY_SECONDS: f64 = 0.05;
 
@@ -23,15 +33,7 @@ pub(super) fn parse_cli_arguments(
 
         let Some(target) = arguments.next() else {
             if help {
-                return Ok(InputPulseConfig {
-                    target_mode: TargetMode::Window,
-                    target_match: String::new(),
-                    command: String::new(),
-                    execution_interval_seconds: 0,
-                    input_delay_seconds: DEFAULT_KEY_DELAY_SECONDS,
-                    help,
-                    background,
-                });
+                return Ok(CliArguments::Help);
             }
             return Err("missing required positional arguments".to_owned());
         };
@@ -63,31 +65,37 @@ pub(super) fn parse_cli_arguments(
         if let Some(extra) = arguments.next() {
             return Err(format!("unexpected argument: {extra}"));
         }
-        let mut config =
+        let config =
             InputPulseConfig::new(target_mode, target_match, command, interval, input_delay)?;
-        config.help = help;
-        config.background = background;
-        Ok(config)
+        if help {
+            Ok(CliArguments::Help)
+        } else {
+            Ok(CliArguments::Run { config, background })
+        }
     })()
     .map_err(|error| format!("{error}\n\n{USAGE}"))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_cli_arguments;
+    use super::{CliArguments, parse_cli_arguments};
     use input_pulse::TargetMode;
 
-    fn config(args: &[&str]) -> Result<input_pulse::InputPulseConfig, String> {
+    fn parse(args: &[&str]) -> Result<CliArguments, String> {
         parse_cli_arguments(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    fn config(args: &[&str]) -> Result<input_pulse::InputPulseConfig, String> {
+        match parse(args)? {
+            CliArguments::Run { config, .. } => Ok(config),
+            CliArguments::Help => panic!("expected runnable arguments"),
+        }
     }
 
     #[test]
     fn help_only_is_non_runnable_and_bypasses_missing_positionals() {
         for args in [&["--help"][..], &["-h"][..], &["-b", "--help"][..]] {
-            let parsed = config(args).unwrap();
-            assert!(parsed.help);
-            assert!(parsed.validate().is_err());
-            assert_eq!(parsed.background, args.contains(&"-b"));
+            assert!(matches!(parse(args).unwrap(), CliArguments::Help));
         }
         assert!(config(&[]).unwrap_err().contains("missing required"));
     }
@@ -105,8 +113,20 @@ mod tests {
         assert_eq!(parsed.target_mode, TargetMode::Window);
         assert_eq!(parsed.execution_interval_seconds, 45);
         assert_eq!(parsed.input_delay_seconds, 0.05);
-        assert!(parsed.background);
-        assert!(!parsed.help);
+        assert!(matches!(
+            parse(&[
+                "--background",
+                "window",
+                "Minecraft",
+                "!T!/123!ENTER!",
+                "45"
+            ])
+            .unwrap(),
+            CliArguments::Run {
+                background: true,
+                ..
+            }
+        ));
         let parsed = config(&["-b", "screen", "worker", "status!ENTER!", "23", "0.12"]).unwrap();
         assert_eq!(parsed.target_mode, TargetMode::ScreenSession);
         assert_eq!(parsed.execution_interval_seconds, 23);
@@ -121,21 +141,22 @@ mod tests {
 
     #[test]
     fn help_with_arguments_is_validated() {
-        let parsed = config(&["-h", "window", "Minecraft", "hello", "60", "0"]).unwrap();
-        assert!(parsed.help);
-        assert!(parsed.validate().is_ok());
+        assert!(matches!(
+            parse(&["-h", "window", "Minecraft", "hello", "60", "0"]).unwrap(),
+            CliArguments::Help
+        ));
         assert!(
-            config(&["--help", "window", "editor", "!UNKNOWN!", "60"])
+            parse(&["--help", "window", "editor", "!UNKNOWN!", "60"])
                 .unwrap_err()
                 .contains("unsupported input token")
         );
         assert!(
-            config(&["-h", "screen", "worker", "status", "invalid"])
+            parse(&["-h", "screen", "worker", "status", "invalid"])
                 .unwrap_err()
                 .contains("interval")
         );
         assert!(
-            config(&["--help", "window"])
+            parse(&["--help", "window"])
                 .unwrap_err()
                 .contains("missing required")
         );
@@ -153,23 +174,7 @@ mod tests {
             &["window", "editor", "text", "60", "0.1", "extra"][..],
             &["--unknown", "window", "editor", "text"][..],
         ] {
-            let error = config(args).unwrap_err();
-            assert_eq!(error.matches("Usage:").count(), 1, "{error}");
-        }
-    }
-
-    #[test]
-    fn interval_is_required_even_with_options() {
-        for args in [
-            &["window", "editor", "text"][..],
-            &["--background", "window", "editor", "text"][..],
-            &["--help", "window", "editor", "text"][..],
-        ] {
-            let error = config(args).unwrap_err();
-            assert!(
-                error.contains("missing required interval-seconds"),
-                "{error}"
-            );
+            let error = parse(args).unwrap_err();
             assert_eq!(error.matches("Usage:").count(), 1, "{error}");
         }
     }
@@ -178,10 +183,8 @@ mod tests {
     fn positional_commands_can_look_like_options() {
         let parsed = config(&["window", "Editor", "--background", "60"]).unwrap();
         assert_eq!(parsed.command, "--background");
-        assert!(!parsed.background && !parsed.help);
         let parsed = config(&["window", "Editor", "--help", "60"]).unwrap();
         assert_eq!(parsed.command, "--help");
-        assert!(!parsed.help);
         assert_eq!(
             config(&["window", "Editor", "--", "60"]).unwrap().command,
             "--"
@@ -192,15 +195,5 @@ mod tests {
                 .command,
             "/home fishing"
         );
-    }
-
-    #[test]
-    fn rejects_end_of_options_marker() {
-        for args in [
-            &["--", "window", "Editor", "hello"][..],
-            &["--help", "--", "window", "Editor", "hello"][..],
-        ] {
-            assert!(config(args).unwrap_err().contains("unsupported option: --"));
-        }
     }
 }

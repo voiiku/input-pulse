@@ -1,5 +1,3 @@
-#![cfg(feature = "cli")]
-
 use std::process::Command;
 
 #[test]
@@ -87,7 +85,7 @@ fn argument_errors_include_usage_once() {
             .unwrap();
         assert!(!output.status.success());
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.starts_with("Application error: "));
+        assert!(stderr.starts_with("Error: "), "{stderr}");
         assert!(stderr.contains(message), "missing diagnostic in: {stderr}");
         assert_eq!(stderr.matches("Usage:").count(), 1, "{stderr}");
     }
@@ -164,7 +162,7 @@ fn environment_error_does_not_include_usage() {
         let output = command.output().unwrap();
         assert!(!output.status.success());
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.starts_with("Application error: "));
+        assert!(stderr.starts_with("Error: "), "{stderr}");
         assert!(stderr.contains("does not support Wayland sessions"));
         assert!(!stderr.contains("Usage:"), "{stderr}");
         assert!(output.stdout.is_empty());
