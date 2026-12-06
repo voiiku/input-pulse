@@ -45,27 +45,9 @@ jobs:
       - name: Run tests
         run: cargo test --locked
 
-  create-draft:
-    needs: test
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Create or retain draft release
-        uses: softprops/action-gh-release@v2
-        with:
-          name: ${{ github.ref_name }}
-          draft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
   build:
-    needs: [test, create-draft]
+    needs: test
     runs-on: ${{ matrix.os }}
-    permissions:
-      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -121,21 +103,15 @@ jobs:
           test -s "$asset"
 
       - name: Upload raw release binary
-        uses: softprops/action-gh-release@v2
+        uses: actions/upload-artifact@v4
         with:
-          name: ${{ github.ref_name }}
-          draft: true
-          files: dist/input-pulse-${{ needs.test.outputs.version }}-${{ matrix.asset }}${{ matrix.extension }}
-          fail_on_unmatched_files: true
-          overwrite_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: release-${{ matrix.asset }}
+          path: dist/input-pulse-${{ needs.test.outputs.version }}-${{ matrix.asset }}${{ matrix.extension }}
+          if-no-files-found: error
 
   notices:
-    needs: [test, create-draft]
+    needs: test
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -170,32 +146,61 @@ jobs:
           cargo fetch --locked
           cargo about generate about.hbs --locked \
             --output-file dist/THIRD-PARTY-NOTICES.html
+          test -s dist/THIRD-PARTY-NOTICES.html
 
-      - name: Upload notices report to draft release
-        uses: softprops/action-gh-release@v2
+      - name: Upload notices report
+        uses: actions/upload-artifact@v4
         with:
-          name: ${{ github.ref_name }}
-          draft: true
-          files: |
-            dist/THIRD-PARTY-NOTICES.html
-            LICENSE
-          fail_on_unmatched_files: true
-          overwrite_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: release-notices
+          path: dist/THIRD-PARTY-NOTICES.html
+          if-no-files-found: error
 
   publish:
-    needs: [create-draft, build, notices]
+    needs: [test, build, notices]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Publish completed draft release
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create draft and upload assets
+        id: release
         uses: softprops/action-gh-release@v2
         with:
           name: ${{ github.ref_name }}
-          draft: false
+          draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
-          make_latest: ${{ !contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          files: |
+            dist/input-pulse-${{ needs.test.outputs.version }}-linux-x86_64-musl
+            dist/input-pulse-${{ needs.test.outputs.version }}-windows-x86_64-msvc.exe
+            dist/input-pulse-${{ needs.test.outputs.version }}-macos-aarch64
+            dist/THIRD-PARTY-NOTICES.html
+          fail_on_unmatched_files: true
+          overwrite_files: true
+
+      - name: Publish draft release
+        uses: actions/github-script@v8
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+          IS_PRERELEASE: ${{ contains(github.ref_name, '-') }}
+        with:
+          script: |
+            const release_id = Number(process.env.RELEASE_ID);
+            if (!Number.isSafeInteger(release_id) || release_id <= 0) {
+              throw new Error('Invalid draft release ID');
+            }
+            const prerelease = process.env.IS_PRERELEASE === 'true';
+            await github.rest.repos.updateRelease({
+              ...context.repo,
+              release_id,
+              tag_name: context.ref.replace(/^refs\/tags\//, ''),
+              draft: false,
+              prerelease,
+              make_latest: prerelease ? 'false' : 'true',
+            });
