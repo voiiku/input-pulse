@@ -1,6 +1,6 @@
 [package]
 name = "input-pulse"
-version = "0.2.0-preview.1"
+version = "0.2.0-preview.2"
 edition = "2024"
 license = "MIT"
 description = "Periodically send input to matching windows or GNU screen sessions"
