@@ -1,15 +1,16 @@
 use super::WindowInfo;
 use crate::runtime::input::actions::{InputAction, Key, Modifier};
+use crate::{RuntimeError, UnsupportedPlatformError};
 use std::time::Duration;
 
-pub(crate) fn find_windows(title_match: &str) -> Result<Vec<WindowInfo>, String> {
+pub(crate) fn find_windows(title_match: &str) -> Result<Vec<WindowInfo>, RuntimeError> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt};
 
     let (connection, screen_num) = x11rb::connect(None).map_err(super::x11_error)?;
     let root = connection.setup().roots[screen_num].root;
 
-    let atom = |name: &[u8]| -> Result<Atom, String> {
+    let atom = |name: &[u8]| -> Result<Atom, RuntimeError> {
         connection
             .intern_atom(false, name)
             .map_err(super::x11_error)?
@@ -78,7 +79,7 @@ pub(crate) fn send_input(
     window: &WindowInfo,
     actions: &[InputAction],
     input_delay: Duration,
-) -> Result<(), String> {
+) -> Result<(), RuntimeError> {
     use std::thread;
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{
@@ -137,15 +138,12 @@ fn resolve_actions(
     keysyms: &[u32],
     keysyms_per_keycode: usize,
     min_keycode: u8,
-) -> Result<Vec<(u8, x11rb::protocol::xproto::KeyButMask)>, String> {
+) -> Result<Vec<(u8, x11rb::protocol::xproto::KeyButMask)>, RuntimeError> {
     if keysyms_per_keycode == 0 {
-        return Err(
-            "X11 operation failed: the current keyboard mapping requires an unsupported modifier combination"
-                .to_owned(),
-        );
+        return Err(RuntimeError::X11Modifier);
     }
     let mut resolved = Vec::new();
-    let mut push_key = |keysym: u32, modifiers: &[Modifier]| -> Result<(), String> {
+    let mut push_key = |keysym: u32, modifiers: &[Modifier]| -> Result<(), RuntimeError> {
         let (keycode, level) = keysyms
             .chunks(keysyms_per_keycode)
             .enumerate()
@@ -155,12 +153,9 @@ fn resolve_actions(
                     .position(|symbol| *symbol == keysym)
                     .map(|level| (min_keycode + offset as u8, level))
             })
-            .ok_or_else(|| {
-                "X11 operation failed: the required key was not found in the current keyboard mapping"
-                    .to_owned()
-            })?;
+            .ok_or(RuntimeError::X11KeyMissing)?;
         if level > 1 {
-            return Err("X11 operation failed: the current keyboard mapping requires an unsupported modifier combination".to_owned());
+            return Err(RuntimeError::X11Modifier);
         }
         resolved.push((keycode, x11_event_state(level, modifiers)?));
         Ok(())
@@ -174,7 +169,7 @@ fn resolve_actions(
             }
             InputAction::Key(key) => push_key(x11_key_keysym(*key), &[])?,
             InputAction::Chord { key, modifiers } => push_key(x11_key_keysym(*key), modifiers)?,
-            InputAction::Paste(_) => return Err("clipboard input was not resolved".to_owned()),
+            InputAction::Paste(_) => return Err(RuntimeError::ClipboardUnresolved),
         }
     }
     Ok(resolved)
@@ -191,7 +186,7 @@ fn x11_character_keysym(character: char) -> u32 {
 fn x11_event_state(
     level: usize,
     modifiers: &[Modifier],
-) -> Result<x11rb::protocol::xproto::KeyButMask, String> {
+) -> Result<x11rb::protocol::xproto::KeyButMask, RuntimeError> {
     use x11rb::protocol::xproto::KeyButMask;
     let mut state = KeyButMask::from(0u16);
     if level == 1 {
@@ -203,9 +198,7 @@ fn x11_event_state(
             Modifier::Shift => KeyButMask::SHIFT,
             Modifier::Alt => KeyButMask::MOD1,
             Modifier::Command => {
-                return Err(
-                    "the COMMAND modifier is only supported by macOS window targets".to_owned(),
-                );
+                return Err(UnsupportedPlatformError::CommandModifier.into());
             }
         };
     }
@@ -420,6 +413,7 @@ mod tests {
             &windows,
             &[InputAction::Text("ab".into())],
             Duration::ZERO,
+            1,
             &crate::runtime::controller::stop::StopToken::new(),
             &mut |event| events.push(event),
         )

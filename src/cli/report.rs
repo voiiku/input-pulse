@@ -20,6 +20,7 @@ pub fn show_event(event: RunEvent) {
             println!("==================================================");
             println!("               Input Pulse");
             println!("==================================================");
+            println!("Process ID: {}", std::process::id());
             println!("\nSearching for matching targets...");
         }
         RunEvent::NoTargetFound => {
@@ -37,6 +38,22 @@ pub fn show_event(event: RunEvent) {
         RunEvent::CommandStarted => println!("[{}] Sending input", Local::now().format("%H:%M:%S")),
         RunEvent::CommandComplete => {
             println!("  Input dispatched (application acceptance is not verified)\n")
+        }
+        RunEvent::ParallelTargetStarted { index, name } => {
+            println!(
+                "[{}] Sending input to target {}: {name}",
+                Local::now().format("%H:%M:%S"),
+                index + 1
+            );
+        }
+        RunEvent::ParallelTargetComplete { index, name } => {
+            println!(
+                "Target {}: {name} - input dispatched (application acceptance is not verified)",
+                index + 1
+            );
+        }
+        RunEvent::ParallelTargetFailed { index, name, error } => {
+            eprintln!("Target {}: {name} - input failed: {error}", index + 1);
         }
         RunEvent::ExecutionCount {
             count,

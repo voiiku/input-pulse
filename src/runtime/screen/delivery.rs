@@ -1,4 +1,7 @@
 use super::discovery::ScreenSessionInfo;
+use crate::RuntimeError;
+#[cfg(target_os = "windows")]
+use crate::UnsupportedPlatformError;
 use std::borrow::Cow;
 use std::time::Duration;
 
@@ -10,19 +13,21 @@ pub fn send_input(
     session: &ScreenSessionInfo,
     input: &[Cow<'_, str>],
     delay: Duration,
-) -> Result<(), String> {
+) -> Result<(), RuntimeError> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         dispatch_input(input, delay, |chunk, index| {
             let output = std::process::Command::new("screen")
                 .args(["-S", &session.id, "-X", "stuff", chunk])
                 .output()
-                .map_err(|error| format!("failed to send input step {index} to GNU screen session {}: {error}; earlier steps may already have been delivered", session.id))?;
+                .map_err(|error| {
+                    RuntimeError::ScreenSend(index, session.id.clone(), error.to_string())
+                })?;
             if !output.status.success() {
-                return Err(format!(
-                    "failed to send input step {index} to GNU screen session {} ({}); earlier steps may already have been delivered",
-                    session.id,
-                    super::command_failure_detail(&output)
+                return Err(RuntimeError::ScreenSendFailed(
+                    index,
+                    session.id.clone(),
+                    super::command_failure_detail(&output),
                 ));
             }
             Ok(())
@@ -32,7 +37,7 @@ pub fn send_input(
     #[cfg(target_os = "windows")]
     {
         let _ = (session, input, delay);
-        Err("screen session mode is not supported on Windows".to_owned())
+        Err(UnsupportedPlatformError::ScreenOnWindows.into())
     }
 }
 
@@ -40,8 +45,8 @@ pub fn send_input(
 fn dispatch_input(
     input: &[Cow<'_, str>],
     delay: Duration,
-    mut send: impl FnMut(&str, usize) -> Result<(), String>,
-) -> Result<(), String> {
+    mut send: impl FnMut(&str, usize) -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
     if delay.is_zero() {
         let input = match input {
             [step] => Cow::Borrowed(step.as_ref()),
@@ -170,13 +175,13 @@ mod tests {
         let error = dispatch_input(&steps, Duration::from_nanos(1), |step, index| {
             sent.push(step.to_owned());
             if index == 2 {
-                Err("failed".into())
+                Err(crate::RuntimeError::ClipboardNul)
             } else {
                 Ok(())
             }
         })
         .unwrap_err();
-        assert_eq!(error, "failed");
+        assert_eq!(error, crate::RuntimeError::ClipboardNul);
         assert_eq!(sent, vec!["a", "b"]);
     }
 }

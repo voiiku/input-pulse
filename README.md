@@ -34,6 +34,24 @@ cargo install input-pulse --version '=0.2.0-preview.1'
 Ensure Cargo's binary directory is on `PATH`.
 On Linux and macOS, use `chmod +x` on the downloaded binary if needed.
 
+### Building Windows binaries
+
+From the repository root, `cargo build-windows` builds the MSVC release target
+and requires the Visual C++ build tools and Windows SDK.
+
+To cross-compile the MSVC target from Linux, install LLVM tools (`clang-cl`,
+`lld-link`, and `llvm-lib`) and `cargo-xwin`, then run:
+
+```sh
+rustup target add x86_64-pc-windows-msvc
+cargo xwin build --xwin-arch x86_64 --locked --release --target x86_64-pc-windows-msvc
+```
+
+On first use, `cargo-xwin` downloads the Microsoft CRT and Windows SDK.
+The executable is written to
+`target/x86_64-pc-windows-msvc/release/input-pulse.exe`. Running it requires
+the Microsoft Visual C++ Redistributable on the target Windows system.
+
 ## Usage
 
 ### CLI usage
@@ -54,10 +72,31 @@ Input is sent to **all** matches, so use a unique target when testing.
 Options must come before the target:
 
 - `-h` / `--help`: display help.
-- `-b` / `--background`: start a detached process and print its PID. Errors are not displayed because its standard streams are redirected to null.
+- `--parallel <count>`: send to at most this many targets concurrently; specify it at most once, with a positive integer. The default is `1`, which sends sequentially. On macOS, window mode only supports `1`; screen mode supports concurrent delivery.
+
+The CLI runs in the foreground and prints its process ID when input starts.
+Help options before the target take precedence over other arguments and exit without
+validating them. A `--help` appearing as the command is sent as input instead.
+
+Concurrent targets start on a best-effort basis, not at exactly the same instant.
+Each target receives its input in order, and any remaining targets wait for a slot.
+The next interval starts after all targets in the current cycle finish.
 
 Quote `<target-match>` and `<command>` as required by your shell; Windows CMD uses double quotes.
 No Enter or newline is added automatically; include `!ENTER!` when needed.
+
+#### Exit codes
+
+| Code | Meaning |
+| ---- | ------- |
+| `0`  | Success, including help. |
+| `1`  | Runtime or input delivery failure. |
+| `2`  | Invalid arguments or configuration. |
+| `3`  | Unsupported platform or platform-specific operation, such as Wayland window input or macOS concurrent window input. |
+| `4`  | A startup prerequisite is unavailable, such as GNU screen or the X11 display. |
+
+Failures during input initialization or delivery, including clipboard errors and
+target connections lost after the startup check, use code `1`.
 
 ### Library usage
 
@@ -71,28 +110,43 @@ input-pulse = "0.2.0-preview.1"
 ```rust
 use input_pulse::{InputPulse, InputPulseConfig, TargetMode};
 
-fn main() -> Result<(), String> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = InputPulseConfig::new(
-        TargetMode::Window, "Example Editor", "hello", 60, 0.05,
+        TargetMode::Window, "Example Editor", "hello", 60, 0.05, 1,
     )?;
     let mut pulse = InputPulse::new(config)?;
     pulse.start(|_| {})?;
 
     // When the host wants to stop:
-    pulse.stop()
+    Ok(pulse.stop()?)
 }
 ```
 
 `InputPulseConfig::new` requires all input settings.
+Its last argument is the maximum number of concurrent targets; `1` selects sequential input.
+Library operations return `InputPulseError`, whose variants distinguish invalid arguments,
+unsupported platforms, startup environment failures, and runtime failures. Each variant contains
+a corresponding error enum, so callers can match specific causes such as
+`InputPulseError::UnsupportedPlatform(UnsupportedPlatformError::MacosConcurrentWindows)`.
+Use `input_pulse::error_message(&error)` or `error.to_string()` to get its text; both also work
+with the individual error enums.
+This replaces the previous string payloads in `InputPulseError` variants.
 `start(on_event)` checks platform support before launching a background worker; callbacks must be `Send + 'static`.
 Use `|_| {}` to ignore events. The library does not write to stdout or stderr.
 `is_running()` reports thread liveness, not successful input delivery.
 
 `stop()` wakes interval waits, finishes the current target's input, and joins the worker.
+In parallel mode, it finishes all started targets and skips targets still waiting for a slot.
+A target racing with a stop request may still start.
 `wait()` joins without requesting a stop, for foreground use.
 Both return worker errors or panics; call either before restarting or dropping the object.
 Dropping only requests a stop without waiting. System calls and callbacks cannot be
 interrupted, so stopping may take time; use a blocking task in async hosts.
+Parallel dispatch reports target starts, completions, and failures with zero-based,
+per-cycle indexes in `RunEvent`; callbacks remain serialized on the runner thread.
+Errors are aggregated after all scheduled targets finish, and input sent before an
+error cannot be undone. If a target worker cannot be started, no further targets are
+started in that cycle, but already-started workers finish.
 
 See the runnable [window](examples/window.rs) and [screen](examples/screen.rs) examples.
 
@@ -137,8 +191,9 @@ input-pulse window "Example Editor" 'hello' 60
 # Linux or macOS, POSIX shell: send a screen command with a 0.01-second input delay.
 input-pulse screen "worker_" 'status!ENTER!' 60 0.01
 
-# Linux X11 or macOS, POSIX shell: run in the background every 60 seconds.
-input-pulse --background window "Example App" 'keepalive!ENTER!' 60
+# Send to up to three screen sessions concurrently.
+input-pulse --parallel 3 screen "worker_" 'status!ENTER!' 60 0.01
+
 ```
 
 ## X11 and SSH

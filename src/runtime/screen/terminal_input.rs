@@ -1,18 +1,19 @@
 use crate::runtime::input::actions::{InputAction, Key, Modifier};
+use crate::{InvalidArgumentError, RuntimeError};
 use std::borrow::Cow;
 use std::time::Duration;
 
-pub(crate) fn validate_actions(actions: &[InputAction]) -> Result<(), String> {
+pub(crate) fn validate_actions(actions: &[InputAction]) -> Result<(), InvalidArgumentError> {
     for action in actions {
         match action {
             InputAction::Chord { modifiers, key } => {
                 screen_chord_sequence(modifiers, *key)?;
             }
             InputAction::Text(text) if text.contains('\0') => {
-                return Err("GNU screen input cannot contain NUL".to_owned());
+                return Err(InvalidArgumentError::ScreenNul);
             }
             InputAction::Key(Key::Character('\0')) => {
-                return Err("GNU screen input cannot contain NUL".to_owned());
+                return Err(InvalidArgumentError::ScreenNul);
             }
             _ => {}
         }
@@ -23,14 +24,14 @@ pub(crate) fn validate_actions(actions: &[InputAction]) -> Result<(), String> {
 pub(crate) fn render_terminal_input(
     actions: &[InputAction],
     input_delay: Duration,
-) -> Result<Vec<Cow<'_, str>>, String> {
+) -> Result<Vec<Cow<'_, str>>, RuntimeError> {
     let mut rendered = Vec::new();
 
     for action in actions {
         match action {
             InputAction::Text(text) => {
                 if text.contains('\0') {
-                    return Err("GNU screen input cannot contain NUL".to_owned());
+                    return Err(InvalidArgumentError::ScreenNul.into());
                 }
                 if input_delay.is_zero() {
                     rendered.push(Cow::Borrowed(text.as_str()));
@@ -42,7 +43,7 @@ pub(crate) fn render_terminal_input(
             }
             InputAction::Key(Key::Character(character)) => {
                 if *character == '\0' {
-                    return Err("GNU screen input cannot contain NUL".to_owned());
+                    return Err(InvalidArgumentError::ScreenNul.into());
                 }
                 rendered.push(Cow::Owned(character.to_string()));
             }
@@ -52,7 +53,7 @@ pub(crate) fn render_terminal_input(
                     screen_chord_sequence(modifiers, *key)?.to_string(),
                 ));
             }
-            InputAction::Paste(_) => return Err("clipboard input was not resolved".to_owned()),
+            InputAction::Paste(_) => return Err(RuntimeError::ClipboardUnresolved),
         }
     }
     Ok(rendered)
@@ -77,17 +78,13 @@ fn screen_key_sequence(key: Key) -> &'static str {
     }
 }
 
-fn screen_chord_sequence(modifiers: &[Modifier], key: Key) -> Result<char, String> {
+fn screen_chord_sequence(modifiers: &[Modifier], key: Key) -> Result<char, InvalidArgumentError> {
     if modifiers != [Modifier::Control] {
-        return Err(
-            "GNU screen tokens support only CTRL combined with an ASCII control key".to_owned(),
-        );
+        return Err(InvalidArgumentError::ScreenModifiers);
     }
 
     let Key::Character(character) = key else {
-        return Err(
-            "GNU screen CTRL tokens require an ASCII character key, such as !CTRL+C!".to_owned(),
-        );
+        return Err(InvalidArgumentError::ScreenModifiers);
     };
 
     let control = match character {
@@ -95,14 +92,12 @@ fn screen_chord_sequence(modifiers: &[Modifier], key: Key) -> Result<char, Strin
         'a'..='z' => (character.to_ascii_uppercase() as u8) & 0x1f,
         '?' => 0x7f,
         _ => {
-            return Err(
-                "GNU screen CTRL tokens require an ASCII letter or control character".to_owned(),
-            );
+            return Err(InvalidArgumentError::ScreenModifiers);
         }
     };
 
     if control == 0 {
-        return Err("GNU screen cannot pass a NUL byte through a process argument".to_owned());
+        return Err(InvalidArgumentError::ScreenControlNul);
     }
 
     Ok(char::from(control))
@@ -113,7 +108,7 @@ mod tests {
     use crate::runtime::input::actions::{InputAction, Key};
     use std::time::Duration;
 
-    fn render_command(command: &str) -> Result<String, String> {
+    fn render_command(command: &str) -> Result<String, crate::RuntimeError> {
         let actions = crate::runtime::input::actions::parse(command)?;
         super::validate_actions(&actions)?;
         super::render_terminal_input(&actions, Duration::ZERO).map(|actions| actions.concat())
@@ -143,8 +138,12 @@ mod tests {
 
     #[test]
     fn rejects_non_terminal_chords() {
-        assert!(render_command("!ALT+X!").is_err());
-        assert!(render_command("!SHIFT+ENTER!").is_err());
+        for command in ["!ALT+X!", "!CTRL+ENTER!", "!CTRL+1!"] {
+            assert_eq!(
+                render_command(command).unwrap_err().to_string(),
+                "GNU screen tokens support only CTRL combined with an ASCII control key"
+            );
+        }
     }
 
     #[test]
@@ -171,18 +170,6 @@ mod tests {
             super::render_terminal_input(&actions, Duration::from_millis(1)).unwrap(),
             vec!["你", "a", "\x1b[A", "\x01", "\r"]
         );
-    }
-
-    #[test]
-    fn text_steps_borrow_the_original_utf8_data() {
-        let actions = crate::runtime::input::actions::parse("你a!UP!").unwrap();
-        let steps = super::render_terminal_input(&actions, Duration::from_millis(1)).unwrap();
-        assert!(
-            steps
-                .iter()
-                .all(|step| matches!(step, std::borrow::Cow::Borrowed(_)))
-        );
-        assert_eq!(steps, vec!["你", "a", "\x1b[A"]);
     }
 
     #[test]

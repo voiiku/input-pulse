@@ -20,6 +20,24 @@ pub enum RunEvent {
     },
     CommandStarted,
     CommandComplete,
+    /// A target worker has started in parallel mode.
+    /// Indexes are zero-based and unique within a cycle, even for identical names.
+    ParallelTargetStarted {
+        index: usize,
+        name: String,
+    },
+    /// A target's input was dispatched in parallel mode.
+    ParallelTargetComplete {
+        index: usize,
+        name: String,
+    },
+    /// A target's parallel dispatch or worker creation failed.
+    /// Other targets may still be processed.
+    ParallelTargetFailed {
+        index: usize,
+        name: String,
+        error: String,
+    },
     ExecutionCount {
         count: u32,
         interval_seconds: u64,

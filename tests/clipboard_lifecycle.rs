@@ -4,8 +4,6 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::thread;
-use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Fixture(PathBuf);
@@ -78,12 +76,12 @@ esac
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
-    fn run(&self, command: &str, fail: bool, background: bool) -> std::process::Output {
+    fn run(&self, command: &str, fail: bool, parallel: bool) -> std::process::Output {
         let mut paths = vec![self.0.clone()];
         paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
         let mut process = Command::new(env!("CARGO_BIN_EXE_input-pulse"));
-        if background {
-            process.arg("--background");
+        if parallel {
+            process.args(["--parallel", "2"]);
         }
         process
             .args(["screen", "ip-test", command, "0", "0"])
@@ -131,7 +129,7 @@ fn startup_snapshot_and_cycle_reads_reach_all_screen_targets() {
 fn startup_clipboard_failure_stops_before_discovery() {
     let fixture = Fixture::new();
     let output = fixture.run("!PASTE_ONCE!", true, false);
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("clipboard failure"));
     assert!(String::from_utf8_lossy(&output.stdout).contains("Warning: clipboard text"));
     assert!(!fixture.0.join("lists").exists());
@@ -167,30 +165,26 @@ fn each_clipboard_mode_reads_only_at_its_expected_time() {
 }
 
 #[test]
-fn background_child_captures_the_startup_snapshot() {
+fn parallel_targets_share_clipboard_snapshots_per_cycle() {
     let fixture = Fixture::new();
-    let output = fixture.run("!PASTE_ONCE!", false, true);
-    assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("PID"));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(log) = fs::read_to_string(fixture.0.join("log"))
-            && log.ends_with("list 4\n")
-        {
-            assert_eq!(
-                log,
-                concat!(
-                    "read 1\nlist 1\nlist 2\n",
-                    "send 101.ip-test-one: !ENTER!\nsend 102.ip-test-two: !ENTER!\n",
-                    "list 3\nsend 101.ip-test-one: !ENTER!\nsend 102.ip-test-two: !ENTER!\nlist 4\n"
-                )
-            );
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "background child did not complete"
+    let output = fixture.run("!PASTE_ONCE!|!PASTE!!ENTER!", false, true);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("stop after test cycles"));
+    let log = fs::read_to_string(fixture.0.join("log")).unwrap();
+    let lines: Vec<_> = log.lines().collect();
+    assert_eq!(&lines[..4], ["read 1", "list 1", "list 2", "read 2"]);
+    for (offset, cycle) in [(4, "cycle-one"), (8, "cycle-two")] {
+        let mut sends = [lines[offset], lines[offset + 1]];
+        sends.sort_unstable();
+        assert_eq!(
+            sends,
+            [
+                format!("send 101.ip-test-one: !ENTER!|{cycle}"),
+                format!("send 102.ip-test-two: !ENTER!|{cycle}"),
+            ]
         );
-        thread::sleep(Duration::from_millis(10));
     }
+    assert_eq!(&lines[6..8], ["list 3", "read 3"]);
+    assert_eq!(lines[10], "list 4");
+    assert_eq!(lines.len(), 11);
 }

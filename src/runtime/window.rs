@@ -19,20 +19,20 @@ pub(crate) use macos::{find_windows, send_input};
 pub(crate) use windows::{find_windows, send_input};
 
 #[cfg(target_os = "linux")]
-fn x11_error(error: impl std::fmt::Display) -> String {
-    format!("X11 operation failed: {error}")
+fn x11_error(error: impl std::fmt::Display) -> crate::RuntimeError {
+    crate::RuntimeError::X11Operation(error.to_string())
 }
 
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 fn dispatch_actions(
     actions: &[super::input::actions::InputAction],
     delay: std::time::Duration,
-    mut send_character: impl FnMut(char) -> Result<(), String>,
+    mut send_character: impl FnMut(char) -> Result<(), crate::RuntimeError>,
     mut send_key: impl FnMut(
         super::input::actions::Key,
         &[super::input::actions::Modifier],
-    ) -> Result<(), String>,
-) -> Result<(), String> {
+    ) -> Result<(), crate::RuntimeError>,
+) -> Result<(), crate::RuntimeError> {
     use super::input::actions::InputAction;
 
     for action in actions {
@@ -51,7 +51,9 @@ fn dispatch_actions(
                 send_key(*key, modifiers)?;
                 std::thread::sleep(delay);
             }
-            InputAction::Paste(_) => return Err("clipboard input was not resolved".to_owned()),
+            InputAction::Paste(_) => {
+                return Err(crate::RuntimeError::ClipboardUnresolved);
+            }
         }
     }
     Ok(())
@@ -103,7 +105,7 @@ mod tests {
             Duration::ZERO,
             |_| {
                 *calls.borrow_mut() += 1;
-                Err("failed".into())
+                Err(crate::RuntimeError::ClipboardNul)
             },
             |_, _| {
                 *calls.borrow_mut() += 1;
@@ -111,7 +113,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert_eq!(error, "failed");
+        assert_eq!(error, crate::RuntimeError::ClipboardNul);
         assert_eq!(calls.into_inner(), 1);
         assert!(
             dispatch_actions(

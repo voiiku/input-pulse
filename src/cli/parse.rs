@@ -1,138 +1,150 @@
-use super::USAGE;
-use input_pulse::{InputPulseConfig, TargetMode};
+use input_pulse::{InputPulseConfig, InputPulseError, InvalidArgumentError, TargetMode};
 
-#[derive(Debug)]
-pub(super) enum CliArguments {
-    Help,
-    Run {
-        config: InputPulseConfig,
-        background: bool,
-    },
+pub(super) fn help_requested(arguments: &[String]) -> bool {
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "-h" | "--help" => return true,
+            "--parallel" => {
+                if matches!(arguments.next().map(String::as_str), Some("-h" | "--help")) {
+                    return true;
+                }
+            }
+            option if option.starts_with('-') => {}
+            _ => break,
+        }
+    }
+    false
 }
 
 pub(super) fn parse_cli_arguments(
     arguments: impl IntoIterator<Item = String>,
-) -> Result<CliArguments, String> {
-    (|| {
-        const DEFAULT_KEY_DELAY_SECONDS: f64 = 0.05;
+) -> Result<InputPulseConfig, InputPulseError> {
+    let (target_mode, target_match, command, interval, input_delay, max_concurrent_targets) =
+        (|| {
+            const DEFAULT_KEY_DELAY_SECONDS: f64 = 0.05;
 
-        let mut arguments = arguments.into_iter().peekable();
-        let mut help = false;
-        let mut background = false;
-        while let Some(argument) = arguments.peek() {
-            match argument.as_str() {
-                "-h" | "--help" => help = true,
-                "-b" | "--background" => background = true,
-                option if option.starts_with('-') => {
-                    return Err(format!("unsupported option: {option}"));
+            let mut arguments = arguments.into_iter().peekable();
+            let mut max_concurrent_targets = None;
+            while let Some(argument) = arguments.peek() {
+                match argument.as_str() {
+                    "--parallel" => {
+                        if max_concurrent_targets.is_some() {
+                            return Err(InvalidArgumentError::InvalidParallel);
+                        }
+                        arguments.next();
+                        let value = arguments
+                            .next()
+                            .ok_or(InvalidArgumentError::InvalidParallel)?;
+                        let count = value
+                            .parse::<usize>()
+                            .map_err(|_| InvalidArgumentError::InvalidParallel)?;
+                        if count == 0 {
+                            return Err(InvalidArgumentError::InvalidParallel);
+                        }
+                        max_concurrent_targets = Some(count);
+                        continue;
+                    }
+                    option if option.starts_with('-') => {
+                        return Err(InvalidArgumentError::UnsupportedOption(option.to_owned()));
+                    }
+                    _ => break,
                 }
-                _ => break,
             }
-            arguments.next();
-        }
 
-        let Some(target) = arguments.next() else {
-            if help {
-                return Ok(CliArguments::Help);
+            let target = arguments
+                .next()
+                .ok_or(InvalidArgumentError::MissingArguments)?;
+            let target_mode = match target.as_str() {
+                "window" => TargetMode::Window,
+                "screen" => TargetMode::ScreenSession,
+                _ => return Err(InvalidArgumentError::UnsupportedTarget(target)),
+            };
+            let target_match = arguments
+                .next()
+                .ok_or(InvalidArgumentError::MissingArguments)?;
+            let command = arguments
+                .next()
+                .ok_or(InvalidArgumentError::MissingArguments)?;
+            let interval = arguments
+                .next()
+                .ok_or(InvalidArgumentError::MissingArguments)?
+                .parse()
+                .map_err(|_| InvalidArgumentError::InvalidInterval)?;
+            let input_delay = arguments
+                .next()
+                .map(|value| {
+                    value
+                        .parse()
+                        .map_err(|_| InvalidArgumentError::InvalidInputDelay)
+                })
+                .transpose()?
+                .unwrap_or(DEFAULT_KEY_DELAY_SECONDS);
+            if let Some(extra) = arguments.next() {
+                return Err(InvalidArgumentError::UnexpectedArgument(extra));
             }
-            return Err("missing required positional arguments".to_owned());
-        };
-        let target_mode = match target.as_str() {
-            "window" => TargetMode::Window,
-            "screen" => TargetMode::ScreenSession,
-            _ => return Err(format!("unsupported target: {target}")),
-        };
-        let target_match = arguments
-            .next()
-            .ok_or_else(|| "missing required positional arguments".to_owned())?;
-        let command = arguments
-            .next()
-            .ok_or_else(|| "missing required positional arguments".to_owned())?;
-        let interval = arguments
-            .next()
-            .ok_or_else(|| "missing required interval-seconds".to_owned())?
-            .parse()
-            .map_err(|_| "interval must be an unsigned integer number of seconds".to_owned())?;
-        let input_delay = arguments
-            .next()
-            .map(|value| {
-                value
-                    .parse()
-                    .map_err(|_| "key delay must be a non-negative number of seconds".to_owned())
-            })
-            .transpose()?
-            .unwrap_or(DEFAULT_KEY_DELAY_SECONDS);
-        if let Some(extra) = arguments.next() {
-            return Err(format!("unexpected argument: {extra}"));
-        }
-        let config =
-            InputPulseConfig::new(target_mode, target_match, command, interval, input_delay)?;
-        if help {
-            Ok(CliArguments::Help)
-        } else {
-            Ok(CliArguments::Run { config, background })
-        }
-    })()
-    .map_err(|error| format!("{error}\n\n{USAGE}"))
+            Ok::<_, InvalidArgumentError>((
+                target_mode,
+                target_match,
+                command,
+                interval,
+                input_delay,
+                max_concurrent_targets.unwrap_or(1),
+            ))
+        })()?;
+
+    InputPulseConfig::new(
+        target_mode,
+        target_match,
+        command,
+        interval,
+        input_delay,
+        max_concurrent_targets,
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CliArguments, parse_cli_arguments};
+    use super::{InputPulseError, help_requested, parse_cli_arguments};
     use input_pulse::TargetMode;
 
-    fn parse(args: &[&str]) -> Result<CliArguments, String> {
+    fn parse(args: &[&str]) -> Result<input_pulse::InputPulseConfig, InputPulseError> {
         parse_cli_arguments(args.iter().map(|arg| (*arg).to_owned()))
     }
 
-    fn config(args: &[&str]) -> Result<input_pulse::InputPulseConfig, String> {
-        match parse(args)? {
-            CliArguments::Run { config, .. } => Ok(config),
-            CliArguments::Help => panic!("expected runnable arguments"),
-        }
-    }
-
     #[test]
-    fn help_only_is_non_runnable_and_bypasses_missing_positionals() {
-        for args in [&["--help"][..], &["-h"][..], &["-b", "--help"][..]] {
-            assert!(matches!(parse(args).unwrap(), CliArguments::Help));
+    fn help_is_recognized_only_in_the_option_region() {
+        for (args, expected) in [
+            (&["--help"][..], true),
+            (&["-h", "window"][..], true),
+            (&["--parallel", "2", "--help"][..], true),
+            (&["--parallel", "--help"][..], true),
+            (&["window", "editor", "--help", "60"][..], false),
+            (&["window", "editor", "-h", "60"][..], false),
+        ] {
+            let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            assert_eq!(help_requested(&args), expected);
         }
-        assert!(config(&[]).unwrap_err().contains("missing required"));
+        assert!(
+            parse(&[])
+                .unwrap_err()
+                .to_string()
+                .contains("missing required")
+        );
     }
 
     #[test]
     fn parses_required_interval_and_optional_key_delay() {
-        let parsed = config(&[
-            "--background",
-            "window",
-            "Minecraft",
-            "!T!/123!ENTER!",
-            "45",
-        ])
-        .unwrap();
+        let parsed = parse(&["window", "Minecraft", "!T!/123!ENTER!", "45"]).unwrap();
         assert_eq!(parsed.target_mode, TargetMode::Window);
         assert_eq!(parsed.execution_interval_seconds, 45);
         assert_eq!(parsed.input_delay_seconds, 0.05);
-        assert!(matches!(
-            parse(&[
-                "--background",
-                "window",
-                "Minecraft",
-                "!T!/123!ENTER!",
-                "45"
-            ])
-            .unwrap(),
-            CliArguments::Run {
-                background: true,
-                ..
-            }
-        ));
-        let parsed = config(&["-b", "screen", "worker", "status!ENTER!", "23", "0.12"]).unwrap();
+        let parsed = parse(&["screen", "worker", "status!ENTER!", "23", "0.12"]).unwrap();
         assert_eq!(parsed.target_mode, TargetMode::ScreenSession);
         assert_eq!(parsed.execution_interval_seconds, 23);
         assert_eq!(parsed.input_delay_seconds, 0.12);
         assert_eq!(
-            config(&["screen", "worker", "status", "0"])
+            parse(&["screen", "worker", "status", "0"])
                 .unwrap()
                 .execution_interval_seconds,
             0
@@ -140,26 +152,37 @@ mod tests {
     }
 
     #[test]
-    fn help_with_arguments_is_validated() {
-        assert!(matches!(
-            parse(&["-h", "window", "Minecraft", "hello", "60", "0"]).unwrap(),
-            CliArguments::Help
-        ));
-        assert!(
-            parse(&["--help", "window", "editor", "!UNKNOWN!", "60"])
-                .unwrap_err()
-                .contains("unsupported input token")
+    fn parses_and_validates_parallel_limit() {
+        assert_eq!(
+            parse(&["screen", "worker", "status", "60"])
+                .unwrap()
+                .max_concurrent_targets,
+            1
         );
-        assert!(
-            parse(&["-h", "screen", "worker", "status", "invalid"])
-                .unwrap_err()
-                .contains("interval")
+        assert_eq!(
+            parse(&["--parallel", "3", "screen", "worker", "status", "60"])
+                .unwrap()
+                .max_concurrent_targets,
+            3
         );
-        assert!(
-            parse(&["--help", "window"])
-                .unwrap_err()
-                .contains("missing required")
-        );
+        for args in [
+            &["--parallel"][..],
+            &["--parallel", "0", "screen", "worker", "status", "60"][..],
+            &["--parallel", "-1", "screen", "worker", "status", "60"][..],
+            &["--parallel", "abc", "screen", "worker", "status", "60"][..],
+            &[
+                "--parallel",
+                "2",
+                "--parallel",
+                "3",
+                "screen",
+                "worker",
+                "status",
+                "60",
+            ][..],
+        ] {
+            assert!(parse(args).unwrap_err().to_string().contains("--parallel"));
+        }
     }
 
     #[test]
@@ -174,23 +197,25 @@ mod tests {
             &["window", "editor", "text", "60", "0.1", "extra"][..],
             &["--unknown", "window", "editor", "text"][..],
         ] {
-            let error = parse(args).unwrap_err();
-            assert_eq!(error.matches("Usage:").count(), 1, "{error}");
+            assert!(matches!(
+                parse(args),
+                Err(InputPulseError::InvalidArgument(_))
+            ));
         }
     }
 
     #[test]
     fn positional_commands_can_look_like_options() {
-        let parsed = config(&["window", "Editor", "--background", "60"]).unwrap();
+        let parsed = parse(&["window", "Editor", "--background", "60"]).unwrap();
         assert_eq!(parsed.command, "--background");
-        let parsed = config(&["window", "Editor", "--help", "60"]).unwrap();
+        let parsed = parse(&["window", "Editor", "--help", "60"]).unwrap();
         assert_eq!(parsed.command, "--help");
         assert_eq!(
-            config(&["window", "Editor", "--", "60"]).unwrap().command,
+            parse(&["window", "Editor", "--", "60"]).unwrap().command,
             "--"
         );
         assert_eq!(
-            config(&["window", "Minecraft", "/home fishing", "60"])
+            parse(&["window", "Minecraft", "/home fishing", "60"])
                 .unwrap()
                 .command,
             "/home fishing"

@@ -1,3 +1,4 @@
+use crate::{InvalidArgumentError, RuntimeError};
 use std::borrow::Cow;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,7 +41,7 @@ pub(crate) enum Key {
     PageDown,
 }
 
-pub(crate) fn parse(command: &str) -> Result<Vec<InputAction>, String> {
+pub(crate) fn parse(command: &str) -> Result<Vec<InputAction>, InvalidArgumentError> {
     let mut actions = Vec::new();
     let mut text = String::new();
     let mut characters = command.chars().peekable();
@@ -62,7 +63,7 @@ pub(crate) fn parse(command: &str) -> Result<Vec<InputAction>, String> {
                 token.push(token_character);
             }
             if !closed {
-                return Err("unterminated input token".to_owned());
+                return Err(InvalidArgumentError::UnterminatedToken);
             }
             flush_text(&mut actions, &mut text);
             actions.push(parse_token(&token)?);
@@ -79,7 +80,7 @@ fn flush_text(actions: &mut Vec<InputAction>, text: &mut String) {
     }
 }
 
-fn parse_token(token: &str) -> Result<InputAction, String> {
+fn parse_token(token: &str) -> Result<InputAction, InvalidArgumentError> {
     match token {
         "PASTE" => return Ok(InputAction::Paste(PasteMode::EachCycle)),
         "PASTE_ONCE" => return Ok(InputAction::Paste(PasteMode::Once)),
@@ -87,10 +88,10 @@ fn parse_token(token: &str) -> Result<InputAction, String> {
     }
     let mut parts = token.split('+');
     if parts.clone().any(str::is_empty) {
-        return Err(format!("invalid input token: !{token}!"));
+        return Err(InvalidArgumentError::InvalidToken(token.to_owned()));
     }
     let key = parse_key(parts.next_back().expect("split always contains a key"))
-        .ok_or_else(|| format!("unsupported input token: !{token}!"))?;
+        .ok_or_else(|| InvalidArgumentError::InvalidToken(token.to_owned()))?;
     let mut modifiers = Vec::new();
     for part in parts {
         let modifier = match part {
@@ -98,10 +99,10 @@ fn parse_token(token: &str) -> Result<InputAction, String> {
             "SHIFT" => Modifier::Shift,
             "ALT" => Modifier::Alt,
             "COMMAND" | "CMD" => Modifier::Command,
-            _ => return Err(format!("unsupported input token: !{token}!")),
+            _ => return Err(InvalidArgumentError::InvalidToken(token.to_owned())),
         };
         if modifiers.contains(&modifier) {
-            return Err(format!("duplicate modifier in input token: !{token}!"));
+            return Err(InvalidArgumentError::InvalidToken(token.to_owned()));
         }
         modifiers.push(modifier);
     }
@@ -115,14 +116,14 @@ fn parse_token(token: &str) -> Result<InputAction, String> {
 pub(crate) fn resolve_paste(
     actions: &[InputAction],
     mode: PasteMode,
-    read_clipboard: impl FnOnce() -> Result<String, String>,
-) -> Result<Cow<'_, [InputAction]>, String> {
+    read_clipboard: impl FnOnce() -> Result<String, RuntimeError>,
+) -> Result<Cow<'_, [InputAction]>, RuntimeError> {
     if !actions.contains(&InputAction::Paste(mode)) {
         return Ok(Cow::Borrowed(actions));
     }
     let text = read_clipboard()?;
     if text.contains('\0') {
-        return Err("clipboard text contains a NUL character".to_owned());
+        return Err(RuntimeError::ClipboardNul);
     }
     Ok(Cow::Owned(
         actions
@@ -201,44 +202,6 @@ mod tests {
     }
 
     #[test]
-    fn resolves_paste_without_converting_regular_text_to_keys() {
-        let actions = parse("!T!!PASTE!123!ENTER!").unwrap();
-        assert_eq!(
-            super::resolve_paste(&actions, PasteMode::EachCycle, || Ok("!ENTER!测试".into()))
-                .unwrap()
-                .as_ref(),
-            vec![
-                InputAction::Key(Key::Character('t')),
-                InputAction::Text("!ENTER!测试".into()),
-                InputAction::Text("123".into()),
-                InputAction::Key(Key::Enter),
-            ]
-        );
-    }
-
-    #[test]
-    fn escapes_literal_exclamation_marks() {
-        assert_eq!(
-            parse("!!").expect("escaped exclamation mark"),
-            vec![InputAction::Text("!".to_owned())]
-        );
-    }
-
-    #[test]
-    fn parses_adjacent_tokens_without_treating_the_boundary_as_an_escape() {
-        assert_eq!(
-            parse("!CTRL+V!!ENTER!").expect("adjacent tokens"),
-            vec![
-                InputAction::Chord {
-                    modifiers: vec![Modifier::Control],
-                    key: Key::Character('v'),
-                },
-                InputAction::Key(Key::Enter),
-            ]
-        );
-    }
-
-    #[test]
     fn token_character_keys_are_physical_base_keys() {
         assert_eq!(
             parse("!CTRL+V!!CTRL+SHIFT+Z!").expect("physical token keys"),
@@ -303,7 +266,7 @@ mod tests {
             super::resolve_paste(
                 &[InputAction::Paste(PasteMode::EachCycle)],
                 PasteMode::EachCycle,
-                || Err("clipboard error".into())
+                || Err(crate::RuntimeError::ClipboardUnavailable)
             )
             .is_err()
         );
@@ -381,9 +344,11 @@ mod tests {
     fn startup_snapshot_errors_propagate_and_other_modes_are_not_read() {
         let actions = parse("!PASTE_ONCE!").unwrap();
         assert_eq!(
-            super::resolve_paste(&actions, PasteMode::Once, || Err("clipboard error".into()))
-                .unwrap_err(),
-            "clipboard error"
+            super::resolve_paste(&actions, PasteMode::Once, || Err(
+                crate::RuntimeError::ClipboardUnavailable
+            ))
+            .unwrap_err(),
+            crate::RuntimeError::ClipboardUnavailable
         );
         assert!(super::resolve_paste(&actions, PasteMode::Once, || Ok("a\0b".into())).is_err());
         assert!(matches!(

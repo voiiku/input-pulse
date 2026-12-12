@@ -1,10 +1,14 @@
+use crate::RuntimeError;
+#[cfg(target_os = "windows")]
+use crate::UnsupportedPlatformError;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreenSessionInfo {
     pub id: String,
     pub name: String,
 }
 
-pub fn find_screen_sessions(session_match: &str) -> Result<Vec<ScreenSessionInfo>, String> {
+pub fn find_screen_sessions(session_match: &str) -> Result<Vec<ScreenSessionInfo>, RuntimeError> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use std::process::Command;
@@ -13,7 +17,7 @@ pub fn find_screen_sessions(session_match: &str) -> Result<Vec<ScreenSessionInfo
             .arg("-list")
             .env("LC_ALL", "C")
             .output()
-            .map_err(|error| format!("failed to list GNU screen sessions: {error}"))?;
+            .map_err(|error| RuntimeError::ScreenList(error.to_string()))?;
 
         if !output.status.success() {
             let no_sessions = output.status.code() == Some(1)
@@ -22,21 +26,20 @@ pub fn find_screen_sessions(session_match: &str) -> Result<Vec<ScreenSessionInfo
             if no_sessions {
                 return Ok(Vec::new());
             }
-            return Err(format!(
-                "failed to list GNU screen sessions ({})",
-                super::command_failure_detail(&output)
+            return Err(RuntimeError::ScreenListFailed(
+                super::command_failure_detail(&output),
             ));
         }
 
         let output = String::from_utf8(output.stdout)
-            .map_err(|error| format!("GNU screen session list was not valid UTF-8: {error}"))?;
+            .map_err(|error| RuntimeError::ScreenListUtf8(error.to_string()))?;
         parse_screen_sessions(&output, session_match)
     }
 
     #[cfg(target_os = "windows")]
     {
         let _ = session_match;
-        Err("screen session mode is not supported on Windows".to_owned())
+        Err(UnsupportedPlatformError::ScreenOnWindows.into())
     }
 }
 
@@ -44,7 +47,7 @@ pub fn find_screen_sessions(session_match: &str) -> Result<Vec<ScreenSessionInfo
 fn parse_screen_sessions(
     output: &str,
     session_match: &str,
-) -> Result<Vec<ScreenSessionInfo>, String> {
+) -> Result<Vec<ScreenSessionInfo>, RuntimeError> {
     let mut recognized = false;
     let sessions = output
         .lines()
@@ -72,9 +75,8 @@ fn parse_screen_sessions(
     if recognized {
         Ok(sessions)
     } else {
-        Err(format!(
-            "unrecognized GNU screen session list: {}",
-            output.trim()
+        Err(RuntimeError::ScreenListUnrecognized(
+            output.trim().to_owned(),
         ))
     }
 }

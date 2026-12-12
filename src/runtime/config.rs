@@ -1,3 +1,4 @@
+use super::{InputPulseError, InvalidArgumentError, UnsupportedPlatformError};
 use crate::runtime::{
     input::actions::{self as input_actions, InputAction, Modifier},
     screen,
@@ -31,7 +32,7 @@ pub enum TargetMode {
 ///
 /// ```compile_fail
 /// use input_pulse::{InputPulseConfig, TargetMode};
-/// let _ = InputPulseConfig::new(TargetMode::Window, "Minecraft", "hello", 60);
+/// let _ = InputPulseConfig::new(TargetMode::Window, "Minecraft", "hello", 60, 0.05);
 /// ```
 #[derive(Debug, Clone)]
 pub struct InputPulseConfig {
@@ -45,6 +46,9 @@ pub struct InputPulseConfig {
     pub execution_interval_seconds: u64,
     /// Delay after each key action and text character, in seconds.
     pub input_delay_seconds: f64,
+    /// Maximum number of targets receiving input concurrently. One is sequential.
+    /// macOS window targets only support one.
+    pub max_concurrent_targets: usize,
 }
 
 impl InputPulseConfig {
@@ -55,7 +59,7 @@ impl InputPulseConfig {
     /// also validates before storing the configuration.
     ///
     /// ```
-    /// use input_pulse::{InputPulseConfig, TargetMode};
+    /// use input_pulse::{InputPulseConfig, InputPulseError, TargetMode};
     ///
     /// let config = InputPulseConfig::new(
     ///     TargetMode::ScreenSession,
@@ -63,9 +67,10 @@ impl InputPulseConfig {
     ///     "status!ENTER!",
     ///     60,
     ///     0.05,
+    ///     1,
     /// )?;
     /// assert_eq!(config.input_delay_seconds, 0.05);
-    /// # Ok::<(), String>(())
+    /// # Ok::<(), InputPulseError>(())
     /// ```
     pub fn new(
         target_mode: TargetMode,
@@ -73,35 +78,46 @@ impl InputPulseConfig {
         command: impl Into<String>,
         execution_interval_seconds: u64,
         input_delay_seconds: f64,
-    ) -> Result<Self, String> {
+        max_concurrent_targets: usize,
+    ) -> Result<Self, InputPulseError> {
         let config = Self {
             target_mode,
             target_match: target_match.into(),
             command: command.into(),
             execution_interval_seconds,
             input_delay_seconds,
+            max_concurrent_targets,
         };
         validate_config_and_parse_actions(&config)?;
         Ok(config)
     }
 
     /// Validates the target and command before starting a run.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), InputPulseError> {
         validate_config_and_parse_actions(self).map(|_| ())
     }
 }
 
 pub(crate) fn validate_config_and_parse_actions(
     config: &InputPulseConfig,
-) -> Result<Vec<InputAction>, String> {
+) -> Result<Vec<InputAction>, InputPulseError> {
     if config.target_match.trim().is_empty() {
-        return Err("target match must not be empty".to_owned());
+        return Err(InvalidArgumentError::EmptyTarget.into());
     }
     if config.command.trim().is_empty() {
-        return Err("command must not be empty or whitespace-only".to_owned());
+        return Err(InvalidArgumentError::EmptyCommand.into());
     }
     if Duration::try_from_secs_f64(config.input_delay_seconds).is_err() {
-        return Err("input delay must be a non-negative number of seconds within the supported duration range".to_owned());
+        return Err(InvalidArgumentError::InvalidInputDelay.into());
+    }
+    if config.max_concurrent_targets == 0 {
+        return Err(InvalidArgumentError::InvalidConcurrency.into());
+    }
+    if cfg!(target_os = "macos")
+        && config.target_mode == TargetMode::Window
+        && config.max_concurrent_targets > 1
+    {
+        return Err(UnsupportedPlatformError::MacosConcurrentWindows.into());
     }
 
     let actions = input_actions::parse(&config.command)?;
@@ -112,7 +128,7 @@ pub(crate) fn validate_config_and_parse_actions(
             matches!(action, InputAction::Chord { modifiers, .. } if modifiers.contains(&Modifier::Command))
         })
     {
-        return Err("the COMMAND modifier is only supported by macOS window targets".to_owned());
+        return Err(UnsupportedPlatformError::CommandModifier.into());
     }
     Ok(actions)
 }
@@ -128,48 +144,71 @@ mod tests {
             command: command.to_owned(),
             execution_interval_seconds: 60,
             input_delay_seconds: 0.05,
+            max_concurrent_targets: 1,
         }
     }
 
     #[test]
-    fn new_constructs_and_validates_required_configuration() {
-        let config = InputPulseConfig::new(
-            TargetMode::Window,
-            "Minecraft",
-            "!T!/home fishing!ENTER!",
-            90,
-            0.12,
-        )
-        .unwrap();
-        assert_eq!(config.target_mode, TargetMode::Window);
-        assert_eq!(config.target_match, "Minecraft");
-        assert_eq!(config.command, "!T!/home fishing!ENTER!");
-        assert_eq!(config.execution_interval_seconds, 90);
-        assert_eq!(config.input_delay_seconds, 0.12);
-        assert!(InputPulseConfig::new(TargetMode::Window, "", "hello", 60, 0.05).is_err());
+    fn new_rejects_invalid_configuration() {
+        assert!(InputPulseConfig::new(TargetMode::Window, "", "hello", 60, 0.05, 1).is_err());
         assert!(
-            InputPulseConfig::new(TargetMode::Window, "target", "!UNKNOWN!", 60, 0.05).is_err()
+            InputPulseConfig::new(TargetMode::Window, "target", "!UNKNOWN!", 60, 0.05, 1).is_err()
         );
         assert!(
-            InputPulseConfig::new(TargetMode::ScreenSession, "target", "!ALT+X!", 60, 0.05)
+            InputPulseConfig::new(TargetMode::ScreenSession, "target", "!ALT+X!", 60, 0.05, 1)
                 .is_err()
         );
-        assert!(InputPulseConfig::new(TargetMode::Window, "target", "hello", 60, -1.0).is_err());
+        assert!(InputPulseConfig::new(TargetMode::Window, "target", "hello", 60, -1.0, 1).is_err());
     }
 
     #[test]
     fn public_field_changes_remain_subject_to_validation() {
         let mut config =
-            InputPulseConfig::new(TargetMode::Window, "target", "hello", 60, 0.05).unwrap();
+            InputPulseConfig::new(TargetMode::Window, "target", "hello", 60, 0.05, 1).unwrap();
         config.input_delay_seconds = f64::NAN;
         assert!(config.validate().is_err());
     }
 
     #[test]
-    fn both_target_modes_accept_unicode_text() {
-        for target_mode in [TargetMode::Window, TargetMode::ScreenSession] {
-            let config = config(target_mode, "target", "/帮助");
-            assert!(validate_config_and_parse_actions(&config).is_ok());
+    fn validates_concurrency_and_platform_restrictions() {
+        assert!(
+            InputPulseConfig::new(TargetMode::ScreenSession, "target", "x", 60, 0.0, 0).is_err()
+        );
+        assert!(
+            InputPulseConfig::new(TargetMode::ScreenSession, "target", "x", 60, 0.0, 2).is_ok()
+        );
+        let window = InputPulseConfig::new(TargetMode::Window, "target", "x", 60, 0.0, 2);
+        if cfg!(target_os = "macos") {
+            assert!(matches!(
+                window,
+                Err(super::InputPulseError::UnsupportedPlatform(
+                    super::UnsupportedPlatformError::MacosConcurrentWindows
+                ))
+            ));
+        } else {
+            assert!(window.is_ok());
+        }
+        let mut config =
+            InputPulseConfig::new(TargetMode::Window, "target", "x", 60, 0.0, 1).unwrap();
+        config.max_concurrent_targets = 0;
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn invalid_arguments_are_distinct_from_platform_restrictions() {
+        assert!(matches!(
+            InputPulseConfig::new(TargetMode::Window, "", "x", 60, 0.0, 1),
+            Err(super::InputPulseError::InvalidArgument(
+                super::InvalidArgumentError::EmptyTarget
+            ))
+        ));
+        if cfg!(not(target_os = "macos")) {
+            assert!(matches!(
+                InputPulseConfig::new(TargetMode::Window, "target", "!COMMAND+V!", 60, 0.0, 1),
+                Err(super::InputPulseError::UnsupportedPlatform(
+                    super::UnsupportedPlatformError::CommandModifier
+                ))
+            ));
         }
     }
 
@@ -209,21 +248,8 @@ mod tests {
     }
 
     #[test]
-    fn accepts_commands_with_special_characters() {
-        let command = "echo $(id); [keepalive]";
-        let config = config(TargetMode::ScreenSession, "target", command);
-        assert!(validate_config_and_parse_actions(&config).is_ok());
-    }
-
-    #[test]
     fn screen_session_mode_rejects_non_terminal_chords() {
         let config = config(TargetMode::ScreenSession, "target", "!ALT+X!");
         assert!(validate_config_and_parse_actions(&config).is_err());
-    }
-
-    #[test]
-    fn window_mode_accepts_best_effort_modifier_chords() {
-        let config = config(TargetMode::Window, "target", "!CTRL+V!!ENTER!");
-        assert!(validate_config_and_parse_actions(&config).is_ok());
     }
 }

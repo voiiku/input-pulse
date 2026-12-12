@@ -1,8 +1,9 @@
 use super::WindowInfo;
+use crate::RuntimeError;
 use crate::runtime::input::actions::{InputAction, Key, Modifier};
 use std::time::Duration;
 
-pub(crate) fn find_windows(title_match: &str) -> Result<Vec<WindowInfo>, String> {
+pub(crate) fn find_windows(title_match: &str) -> Result<Vec<WindowInfo>, RuntimeError> {
     use std::process::Command;
 
     let script = r#"
@@ -25,15 +26,13 @@ end tell
     let output = Command::new("/usr/bin/osascript")
         .args(["-e", script])
         .output()
-        .map_err(|error| format!("macOS automation failed while enumerating windows: {error}"))?;
+        .map_err(|error| RuntimeError::MacosEnumerate(error.to_string()))?;
     if !output.status.success() {
         let details = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(format!(
-            "macOS automation failed while enumerating windows; grant Accessibility, Automation, and Input Monitoring permissions to the host application ({details})"
-        ));
+        return Err(RuntimeError::MacosPermissions(details));
     }
     let stdout = String::from_utf8(output.stdout)
-        .map_err(|error| format!("macOS window list was not valid UTF-8: {error}"))?;
+        .map_err(|error| RuntimeError::MacosWindowUtf8(error.to_string()))?;
 
     Ok(stdout
         .lines()
@@ -54,12 +53,12 @@ pub(crate) fn send_input(
     window: &WindowInfo,
     actions: &[InputAction],
     input_delay: Duration,
-) -> Result<(), String> {
+) -> Result<(), RuntimeError> {
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
     let process_id = window.handle as libc::pid_t;
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
-        .map_err(|_| "failed to create a macOS keyboard event source".to_owned())?;
+        .map_err(|_| RuntimeError::MacosEventSource)?;
 
     super::dispatch_actions(
         actions,
@@ -75,10 +74,10 @@ fn post_macos_key(
     key_code: core_graphics::event::CGKeyCode,
     key_down: bool,
     modifiers: &[Modifier],
-) -> Result<(), String> {
+) -> Result<(), RuntimeError> {
     let event =
         core_graphics::event::CGEvent::new_keyboard_event(source.clone(), key_code, key_down)
-            .map_err(|_| "failed to create a macOS keyboard event".to_owned())?;
+            .map_err(|_| RuntimeError::MacosKeyEvent)?;
     event.set_flags(macos_modifier_flags(modifiers));
     event.post_to_pid(process_id);
     Ok(())
@@ -88,15 +87,15 @@ fn post_macos_character(
     source: &core_graphics::event_source::CGEventSource,
     process_id: libc::pid_t,
     character: char,
-) -> Result<(), String> {
+) -> Result<(), RuntimeError> {
     let mut buffer = [0; 4];
     let text = character.encode_utf8(&mut buffer);
     let key_down = core_graphics::event::CGEvent::new_keyboard_event(source.clone(), 0, true)
-        .map_err(|_| "failed to create a macOS text key-down event".to_owned())?;
+        .map_err(|_| RuntimeError::MacosTextKeyDown)?;
     key_down.set_string(text);
     key_down.post_to_pid(process_id);
     let key_up = core_graphics::event::CGEvent::new_keyboard_event(source.clone(), 0, false)
-        .map_err(|_| "failed to create a macOS text key-up event".to_owned())?;
+        .map_err(|_| RuntimeError::MacosTextKeyUp)?;
     key_up.set_string(text);
     key_up.post_to_pid(process_id);
     Ok(())
@@ -107,11 +106,11 @@ fn post_macos_action(
     process_id: libc::pid_t,
     key: Key,
     modifiers: &[Modifier],
-) -> Result<(), String> {
+) -> Result<(), RuntimeError> {
     use core_graphics::event::KeyCode;
 
     let (key_code, shift_required) =
-        macos_key(key).ok_or_else(|| format!("unsupported macOS simulated key: {key:?}"))?;
+        macos_key(key).ok_or_else(|| RuntimeError::MacosUnsupportedKey(format!("{key:?}")))?;
     let mut active_modifiers = modifiers.to_vec();
     if shift_required && !active_modifiers.contains(&Modifier::Shift) {
         active_modifiers.push(Modifier::Shift);

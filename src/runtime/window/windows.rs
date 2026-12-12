@@ -3,11 +3,12 @@ use super::WindowInfo;
 use crate::runtime::input::actions::Modifier;
 #[cfg(target_os = "windows")]
 use crate::runtime::input::actions::{InputAction, Key};
+use crate::{RuntimeError, UnsupportedPlatformError};
 #[cfg(target_os = "windows")]
 use std::time::Duration;
 
 #[cfg(target_os = "windows")]
-pub(crate) fn find_windows(title_match: &str) -> Result<Vec<WindowInfo>, String> {
+pub(crate) fn find_windows(title_match: &str) -> Result<Vec<WindowInfo>, RuntimeError> {
     use winapi::shared::minwindef::{BOOL, LPARAM};
     use winapi::shared::windef::HWND;
     use winapi::um::winuser::EnumWindows;
@@ -61,7 +62,7 @@ pub(crate) fn send_input(
     window: &WindowInfo,
     actions: &[InputAction],
     input_delay: Duration,
-) -> Result<(), String> {
+) -> Result<(), RuntimeError> {
     use winapi::shared::minwindef::{LPARAM, WPARAM};
     use winapi::shared::windef::HWND;
     use winapi::um::winuser::{
@@ -70,7 +71,7 @@ pub(crate) fn send_input(
     };
 
     let window_handle = window.handle as HWND;
-    let post_key = |key: u8, down: bool, alt: bool| -> Result<(), String> {
+    let post_key = |key: u8, down: bool, alt: bool| -> Result<(), RuntimeError> {
         let message = match (down, alt) {
             (true, false) => WM_KEYDOWN,
             (false, false) => WM_KEYUP,
@@ -86,27 +87,26 @@ pub(crate) fn send_input(
             | (u32::from(!down) << 30)
             | (u32::from(!down) << 31);
         if unsafe { PostMessageW(window_handle, message, key as WPARAM, lparam as LPARAM) } == 0 {
-            Err(format!(
-                "failed to send virtual key {key:#x} to window ({})",
-                std::io::Error::last_os_error()
+            Err(RuntimeError::WindowsVirtualKey(
+                key,
+                std::io::Error::last_os_error().to_string(),
             ))
         } else {
             Ok(())
         }
     };
-    let post_character = |character: char| -> Result<(), String> {
+    let post_character = |character: char| -> Result<(), RuntimeError> {
         let mut units = [0; 2];
         for unit in character.encode_utf16(&mut units) {
             if unsafe { PostMessageW(window_handle, WM_CHAR, *unit as WPARAM, 1) } == 0 {
-                return Err(format!(
-                    "failed to send Unicode text to window ({})",
-                    std::io::Error::last_os_error()
+                return Err(RuntimeError::WindowsText(
+                    std::io::Error::last_os_error().to_string(),
                 ));
             }
         }
         Ok(())
     };
-    let send_key = |key: Key, modifiers: &[Modifier]| -> Result<(), String> {
+    let send_key = |key: Key, modifiers: &[Modifier]| -> Result<(), RuntimeError> {
         let (virtual_key, shift_required) = windows_virtual_key(key)?;
         let alt = modifiers.contains(&Modifier::Alt) && !modifiers.contains(&Modifier::Control);
         let mut pressed = Vec::new();
@@ -121,9 +121,9 @@ pub(crate) fn send_input(
                 return if cleanup_errors.is_empty() {
                     Err(error)
                 } else {
-                    Err(format!(
-                        "{error}; failed to release keys: {}",
-                        cleanup_errors.join("; ")
+                    Err(RuntimeError::WindowsReleaseKeys(
+                        Box::new(error),
+                        cleanup_errors,
                     ))
                 };
             }
@@ -142,7 +142,7 @@ pub(crate) fn send_input(
 }
 
 #[cfg(target_os = "windows")]
-fn windows_virtual_key(key: Key) -> Result<(u8, bool), String> {
+fn windows_virtual_key(key: Key) -> Result<(u8, bool), RuntimeError> {
     use winapi::um::winuser::VkKeyScanW;
 
     let virtual_key = match key {
@@ -162,7 +162,7 @@ fn windows_virtual_key(key: Key) -> Result<(u8, bool), String> {
         Key::Character(character) => {
             let key = unsafe { VkKeyScanW(character as u16) };
             if key == -1 {
-                return Err(format!("unsupported Windows simulated key: {character:?}"));
+                return Err(RuntimeError::WindowsUnsupportedKey(character));
             }
             return Ok((key as u8, ((key as u16 >> 8) & 1) != 0));
         }
@@ -171,14 +171,12 @@ fn windows_virtual_key(key: Key) -> Result<(u8, bool), String> {
 }
 
 #[cfg(any(test, target_os = "windows"))]
-fn windows_modifier_key(modifier: Modifier) -> Result<u8, String> {
+fn windows_modifier_key(modifier: Modifier) -> Result<u8, RuntimeError> {
     match modifier {
         Modifier::Control => Ok(0x11),
         Modifier::Shift => Ok(0x10),
         Modifier::Alt => Ok(0x12),
-        Modifier::Command => {
-            Err("the COMMAND modifier is only supported by macOS window targets".to_owned())
-        }
+        Modifier::Command => Err(UnsupportedPlatformError::CommandModifier.into()),
     }
 }
 
@@ -187,7 +185,7 @@ fn windows_key_sequence(
     key: u8,
     shift_required: bool,
     modifiers: &[Modifier],
-) -> Result<Vec<(u8, bool)>, String> {
+) -> Result<Vec<(u8, bool)>, RuntimeError> {
     let mut events = Vec::with_capacity((modifiers.len() + 1) * 2 + 2);
     for modifier in modifiers {
         events.push((windows_modifier_key(*modifier)?, true));

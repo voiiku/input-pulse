@@ -1,5 +1,6 @@
 mod config;
 mod controller;
+mod error;
 mod event;
 mod input;
 mod screen;
@@ -7,20 +8,22 @@ mod window;
 
 pub use config::{InputPulseConfig, TargetMode};
 pub use controller::InputPulse;
+pub use error::{
+    EnvironmentError, InputPulseError, InvalidArgumentError, RuntimeError,
+    UnsupportedPlatformError, error_message,
+};
 pub use event::RunEvent;
 
 /// Checks whether a target mode is supported in the current environment.
 ///
 /// This checks platform prerequisites without validating the input configuration
 /// and does not write to stdout or stderr.
-pub fn check_platform_support(target_mode: TargetMode) -> Result<(), String> {
+pub fn check_platform_support(target_mode: TargetMode) -> Result<(), InputPulseError> {
     #[cfg(target_os = "windows")]
     {
         match target_mode {
             TargetMode::Window => Ok(()),
-            TargetMode::ScreenSession => {
-                Err("screen session mode is not supported on Windows".to_owned())
-            }
+            TargetMode::ScreenSession => Err(UnsupportedPlatformError::ScreenOnWindows.into()),
         }
     }
 
@@ -45,42 +48,35 @@ pub fn check_platform_support(target_mode: TargetMode) -> Result<(), String> {
             session_type.as_deref(),
             env::var_os("WAYLAND_DISPLAY").is_some(),
         ) {
-            return Err("Linux window mode does not support Wayland sessions".to_owned());
+            return Err(UnsupportedPlatformError::WaylandWindows.into());
         }
 
         if env::var_os("DISPLAY").is_none_or(|display| display.is_empty()) {
-            return Err("cannot connect to the X11 display server: DISPLAY is not set or is empty; for SSH, select an accessible X11 display and authorization".to_owned());
+            return Err(EnvironmentError::X11DisplayMissing.into());
         }
 
         let display = x11rb::reexports::x11rb_protocol::parse_display::parse_display(None)
-            .map_err(|error| format!("cannot connect to the X11 display server: {error}"))?;
+            .map_err(|error| EnvironmentError::X11Connect(error.to_string()))?;
         if x11_tcp_port_overflows(&display) {
-            return Err(
-                "cannot connect to the X11 display server: DISPLAY number exceeds the TCP port range"
-                    .to_owned(),
-            );
+            return Err(EnvironmentError::X11DisplayPort.into());
         }
 
-        x11rb::connect(None)
-            .map_err(|error| format!("cannot connect to the X11 display server: {error}"))?;
+        x11rb::connect(None).map_err(|error| EnvironmentError::X11Connect(error.to_string()))?;
 
         Ok(())
     }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn check_screen_support() -> Result<(), String> {
+fn check_screen_support() -> Result<(), InputPulseError> {
     let output = std::process::Command::new("screen")
         .arg("-version")
         .output()
-        .map_err(|error| format!("failed to check GNU screen availability: {error}"))?;
+        .map_err(|error| EnvironmentError::ScreenCheck(error.to_string()))?;
     if output.status.success() {
         Ok(())
     } else {
-        Err(format!(
-            "GNU screen is unavailable ({})",
-            screen::command_failure_detail(&output)
-        ))
+        Err(EnvironmentError::ScreenUnavailable(screen::command_failure_detail(&output)).into())
     }
 }
 

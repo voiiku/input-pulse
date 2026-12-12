@@ -1,10 +1,13 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
-use input_pulse::{InputPulse, InputPulseConfig, RunEvent, TargetMode};
+use input_pulse::{
+    EnvironmentError, InputPulse, InputPulseConfig, InputPulseError, RunEvent, RuntimeError,
+    TargetMode,
+};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MODE: &str = "INPUT_PULSE_LIBRARY_OUTPUT_TEST_MODE";
@@ -132,44 +135,40 @@ esac
         .env("PATH", &path)
         .output()
         .unwrap();
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(4));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(VERSION_STDOUT));
     assert!(stderr.contains(VERSION_STDERR));
+    assert_eq!(stderr.matches("Error: ").count(), 1, "{stderr}");
     assert!(!stderr.contains("Usage:"));
     assert!(output.stdout.is_empty());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_input-pulse"))
-        .args([
-            "--background",
-            "screen",
-            "input-pulse-output-test",
-            "status!ENTER!",
-            "60",
-        ])
-        .env(MODE, "version_failure")
-        .env("PATH", &path)
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains(VERSION_STDERR));
-    assert!(output.stdout.is_empty());
-
-    let output = Command::new(env!("CARGO_BIN_EXE_input-pulse"))
+    let child = Command::new(env!("CARGO_BIN_EXE_input-pulse"))
         .args(["screen", "input-pulse-output-test", "status!ENTER!", "60"])
         .env(MODE, "delivery_failure")
         .env("PATH", &path)
         .env("INPUT_PULSE_VERSION_LOG", fixture.0.join("version-count"))
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
-    assert!(!output.status.success());
+    let pid = child.id();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == format!("Process ID: {pid}"))
+    );
     assert!(stdout.contains("Sending input"));
     assert!(!stdout.contains(VERSION_STDOUT));
     assert!(!stderr.contains(VERSION_STDERR));
     assert!(stderr.contains(DELIVERY_STDOUT));
     assert!(stderr.contains(DELIVERY_STDERR));
+    assert_eq!(stderr.matches("Error: ").count(), 1, "{stderr}");
+    assert!(!stderr.contains("Usage:"), "{stderr}");
     assert_eq!(
         fs::read_to_string(fixture.0.join("version-count")).unwrap(),
         "check\n"
@@ -181,7 +180,7 @@ esac
         .env("PATH", &path)
         .output()
         .unwrap();
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains(LIST_ERROR));
     assert!(!String::from_utf8_lossy(&output.stdout).contains("No matching target found"));
 }
@@ -193,6 +192,11 @@ fn run_probe(mode: &str) {
             "environment_only_success" => assert!(result.is_ok()),
             "environment_only_failure" => {
                 let error = result.unwrap_err();
+                assert!(matches!(
+                    error,
+                    InputPulseError::Environment(EnvironmentError::ScreenUnavailable(_))
+                ));
+                let error = error.to_string();
                 assert!(error.contains(VERSION_STDOUT));
                 assert!(error.contains(VERSION_STDERR));
             }
@@ -207,6 +211,7 @@ fn run_probe(mode: &str) {
         "status!ENTER!",
         60,
         0.05,
+        1,
     )
     .unwrap();
     let mut pulse = InputPulse::new(config).unwrap();
@@ -267,6 +272,18 @@ fn run_probe(mode: &str) {
         start.unwrap();
         pulse.wait().unwrap_err()
     };
+    if mode == "delivery_failure" {
+        assert!(matches!(
+            &error,
+            InputPulseError::Runtime(RuntimeError::TargetFailures(failures))
+                if matches!(
+                    failures.as_slice(),
+                    [(name, RuntimeError::ScreenSendFailed(1, session, _))]
+                        if name == "input-pulse-output-test" && session == "123.input-pulse-output-test"
+                )
+        ));
+    }
+    let error = error.to_string();
     assert!(!pulse.is_running());
     let events: Vec<_> = receive.try_iter().collect();
     match mode {

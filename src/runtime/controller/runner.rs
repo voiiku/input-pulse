@@ -1,5 +1,5 @@
 use crate::runtime::config::validate_config_and_parse_actions;
-use crate::{InputPulseConfig, RunEvent, TargetMode};
+use crate::{InputPulseConfig, RunEvent, RuntimeError, TargetMode};
 use std::time::{Duration, Instant};
 
 use super::{dispatch, stop::StopToken};
@@ -17,11 +17,12 @@ pub(crate) fn run(
     config: InputPulseConfig,
     stop: &StopToken,
     mut on_event: impl FnMut(RunEvent),
-) -> Result<(), String> {
+) -> Result<(), RuntimeError> {
     if stop.is_stop_requested() {
         return Ok(());
     }
-    let actions = validate_config_and_parse_actions(&config)?;
+    let actions = validate_config_and_parse_actions(&config)
+        .map_err(|error| RuntimeError::InvalidConfiguration(Box::new(error)))?;
     if stop.is_stop_requested() {
         return Ok(());
     }
@@ -82,7 +83,7 @@ fn run_cycles(
     actions: &[InputAction],
     stop: &StopToken,
     on_event: &mut impl FnMut(RunEvent),
-) -> Result<(), String> {
+) -> Result<(), RuntimeError> {
     let mut completed_cycles = 0;
     loop {
         if stop.is_stop_requested() {
@@ -102,6 +103,7 @@ fn run_cycles(
                         &windows,
                         actions,
                         Duration::from_secs_f64(config.input_delay_seconds),
+                        config.max_concurrent_targets,
                         stop,
                         on_event,
                     )?;
@@ -121,6 +123,7 @@ fn run_cycles(
                         &sessions,
                         actions,
                         Duration::from_secs_f64(config.input_delay_seconds),
+                        config.max_concurrent_targets,
                         stop,
                         on_event,
                     )?;
@@ -186,7 +189,7 @@ mod tests {
 
     #[test]
     fn pre_stopped_run_skips_initialization_and_events() {
-        let config = InputPulseConfig::new(TargetMode::Window, "unused", "x", 60, 0.0).unwrap();
+        let config = InputPulseConfig::new(TargetMode::Window, "unused", "x", 60, 0.0, 1).unwrap();
         let stop = StopToken::new();
         stop.request_stop();
         run(config, &stop, |_| panic!("already stopped")).unwrap();
@@ -232,7 +235,7 @@ mod tests {
     fn pre_stopped_cycle_does_not_discover_targets() {
         let stop = StopToken::new();
         stop.request_stop();
-        let config = InputPulseConfig::new(TargetMode::Window, "unused", "x", 60, 0.0).unwrap();
+        let config = InputPulseConfig::new(TargetMode::Window, "unused", "x", 60, 0.0, 1).unwrap();
         run_cycles(&config, &[], &stop, &mut |_| panic!("already stopped")).unwrap();
     }
 }
