@@ -3,7 +3,28 @@ use input_pulse::RunEvent;
 use std::io::{self, Write};
 use std::time::Duration;
 
-pub fn show_event(event: RunEvent) {
+pub(super) const USAGE: &str = "Usage:
+  input-pulse [options] <target> <target-match-string> <command> <interval-seconds> [key-delay-seconds]
+
+Targets:
+  window  Send input to every visible window whose title contains <target-match-string>.
+  screen  Send terminal input and supported tokens to matching GNU screen sessions.
+
+Interval:
+  interval-seconds  Wait between input cycles.
+
+Input delay:
+  key-delay-seconds  Wait after each key or text character (default: 0.05).
+
+General options:
+  -h, --help        Show this help text and exit.
+  --parallel <count>  Send to at most <count> targets concurrently (default: 1).
+
+Options must precede <target>.
+Press Ctrl+C to stop; press it again to force exit.
+Check https://github.com/voiiku/input-pulse for more information.";
+
+pub(super) fn show_event(event: RunEvent) {
     match event {
         RunEvent::CommandSafetyWarning { characters } => {
             println!(

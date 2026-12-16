@@ -20,78 +20,66 @@ pub(super) fn help_requested(arguments: &[String]) -> bool {
 pub(super) fn parse_cli_arguments(
     arguments: impl IntoIterator<Item = String>,
 ) -> Result<InputPulseConfig, InputPulseError> {
-    let (target_mode, target_match, command, interval, input_delay, max_concurrent_targets) =
-        (|| {
-            const DEFAULT_KEY_DELAY_SECONDS: f64 = 0.05;
+    const DEFAULT_KEY_DELAY_SECONDS: f64 = 0.05;
 
-            let mut arguments = arguments.into_iter().peekable();
-            let mut max_concurrent_targets = None;
-            while let Some(argument) = arguments.peek() {
-                match argument.as_str() {
-                    "--parallel" => {
-                        if max_concurrent_targets.is_some() {
-                            return Err(InvalidArgumentError::InvalidParallel);
-                        }
-                        arguments.next();
-                        let value = arguments
-                            .next()
-                            .ok_or(InvalidArgumentError::InvalidParallel)?;
-                        let count = value
-                            .parse::<usize>()
-                            .map_err(|_| InvalidArgumentError::InvalidParallel)?;
-                        if count == 0 {
-                            return Err(InvalidArgumentError::InvalidParallel);
-                        }
-                        max_concurrent_targets = Some(count);
-                        continue;
-                    }
-                    option if option.starts_with('-') => {
-                        return Err(InvalidArgumentError::UnsupportedOption(option.to_owned()));
-                    }
-                    _ => break,
+    let mut arguments = arguments.into_iter().peekable();
+    let mut max_concurrent_targets = None;
+    while let Some(argument) = arguments.peek() {
+        match argument.as_str() {
+            "--parallel" => {
+                if max_concurrent_targets.is_some() {
+                    return Err(InvalidArgumentError::InvalidParallel.into());
                 }
+                arguments.next();
+                let value = arguments
+                    .next()
+                    .ok_or(InvalidArgumentError::InvalidParallel)?;
+                let count = value
+                    .parse::<usize>()
+                    .map_err(|_| InvalidArgumentError::InvalidParallel)?;
+                if count == 0 {
+                    return Err(InvalidArgumentError::InvalidParallel.into());
+                }
+                max_concurrent_targets = Some(count);
             }
+            option if option.starts_with('-') => {
+                return Err(InvalidArgumentError::UnsupportedOption(option.to_owned()).into());
+            }
+            _ => break,
+        }
+    }
 
-            let target = arguments
-                .next()
-                .ok_or(InvalidArgumentError::MissingArguments)?;
-            let target_mode = match target.as_str() {
-                "window" => TargetMode::Window,
-                "screen" => TargetMode::ScreenSession,
-                _ => return Err(InvalidArgumentError::UnsupportedTarget(target)),
-            };
-            let target_match = arguments
-                .next()
-                .ok_or(InvalidArgumentError::MissingArguments)?;
-            let command = arguments
-                .next()
-                .ok_or(InvalidArgumentError::MissingArguments)?;
-            let interval = arguments
-                .next()
-                .ok_or(InvalidArgumentError::MissingArguments)?
+    let target = arguments
+        .next()
+        .ok_or(InvalidArgumentError::MissingArguments)?;
+    let target_mode = match target.as_str() {
+        "window" => TargetMode::Window,
+        "screen" => TargetMode::ScreenSession,
+        _ => return Err(InvalidArgumentError::UnsupportedTarget(target).into()),
+    };
+    let target_match = arguments
+        .next()
+        .ok_or(InvalidArgumentError::MissingArguments)?;
+    let command = arguments
+        .next()
+        .ok_or(InvalidArgumentError::MissingArguments)?;
+    let interval = arguments
+        .next()
+        .ok_or(InvalidArgumentError::MissingArguments)?
+        .parse()
+        .map_err(|_| InvalidArgumentError::InvalidInterval)?;
+    let input_delay = arguments
+        .next()
+        .map(|value| {
+            value
                 .parse()
-                .map_err(|_| InvalidArgumentError::InvalidInterval)?;
-            let input_delay = arguments
-                .next()
-                .map(|value| {
-                    value
-                        .parse()
-                        .map_err(|_| InvalidArgumentError::InvalidInputDelay)
-                })
-                .transpose()?
-                .unwrap_or(DEFAULT_KEY_DELAY_SECONDS);
-            if let Some(extra) = arguments.next() {
-                return Err(InvalidArgumentError::UnexpectedArgument(extra));
-            }
-            Ok::<_, InvalidArgumentError>((
-                target_mode,
-                target_match,
-                command,
-                interval,
-                input_delay,
-                max_concurrent_targets.unwrap_or(1),
-            ))
-        })()?;
+                .map_err(|_| InvalidArgumentError::InvalidInputDelay)
+        })
+        .transpose()?
+        .unwrap_or(DEFAULT_KEY_DELAY_SECONDS);
+    if let Some(extra) = arguments.next() {
+        return Err(InvalidArgumentError::UnexpectedArgument(extra).into());
+    }
 
     InputPulseConfig::new(
         target_mode,
@@ -99,7 +87,7 @@ pub(super) fn parse_cli_arguments(
         command,
         interval,
         input_delay,
-        max_concurrent_targets,
+        max_concurrent_targets.unwrap_or(1),
     )
 }
 
