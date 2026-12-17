@@ -1,6 +1,12 @@
 use input_pulse::{InputPulseConfig, InputPulseError, InvalidArgumentError, TargetMode};
 
-pub(super) fn help_requested(arguments: &[String]) -> bool {
+pub(super) enum CliCommand {
+    Help,
+    Version,
+    Run(InputPulseConfig),
+}
+
+fn help_requested(arguments: &[String]) -> bool {
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
@@ -17,15 +23,23 @@ pub(super) fn help_requested(arguments: &[String]) -> bool {
     false
 }
 
-pub(super) fn parse_cli_arguments(
-    arguments: impl IntoIterator<Item = String>,
-) -> Result<InputPulseConfig, InputPulseError> {
+pub(super) fn parse_cli_arguments(arguments: Vec<String>) -> Result<CliCommand, InputPulseError> {
     const DEFAULT_KEY_DELAY_SECONDS: f64 = 0.05;
+
+    // Help takes precedence even when another option is invalid.
+    if help_requested(&arguments) {
+        return Ok(CliCommand::Help);
+    }
 
     let mut arguments = arguments.into_iter().peekable();
     let mut max_concurrent_targets = None;
+    let mut show_version = false;
     while let Some(argument) = arguments.peek() {
         match argument.as_str() {
+            "-V" | "--version" => {
+                show_version = true;
+                arguments.next();
+            }
             "--parallel" => {
                 if max_concurrent_targets.is_some() {
                     return Err(InvalidArgumentError::InvalidParallel.into());
@@ -47,6 +61,10 @@ pub(super) fn parse_cli_arguments(
             }
             _ => break,
         }
+    }
+
+    if show_version && arguments.peek().is_none() {
+        return Ok(CliCommand::Version);
     }
 
     let target = arguments
@@ -81,23 +99,31 @@ pub(super) fn parse_cli_arguments(
         return Err(InvalidArgumentError::UnexpectedArgument(extra).into());
     }
 
-    InputPulseConfig::new(
+    let config = InputPulseConfig::new(
         target_mode,
         target_match,
         command,
         interval,
         input_delay,
         max_concurrent_targets.unwrap_or(1),
-    )
+    )?;
+    Ok(if show_version {
+        CliCommand::Version
+    } else {
+        CliCommand::Run(config)
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{InputPulseError, help_requested, parse_cli_arguments};
+    use super::{CliCommand, InputPulseError, help_requested, parse_cli_arguments};
     use input_pulse::TargetMode;
 
     fn parse(args: &[&str]) -> Result<input_pulse::InputPulseConfig, InputPulseError> {
-        parse_cli_arguments(args.iter().map(|arg| (*arg).to_owned()))
+        match parse_cli_arguments(args.iter().map(|arg| (*arg).to_owned()).collect())? {
+            CliCommand::Run(config) => Ok(config),
+            CliCommand::Help | CliCommand::Version => panic!("expected a run configuration"),
+        }
     }
 
     #[test]
@@ -198,6 +224,10 @@ mod tests {
         assert_eq!(parsed.command, "--background");
         let parsed = parse(&["window", "Editor", "--help", "60"]).unwrap();
         assert_eq!(parsed.command, "--help");
+        for command in ["-V", "--version"] {
+            let parsed = parse(&["window", "Editor", command, "60"]).unwrap();
+            assert_eq!(parsed.command, command);
+        }
         assert_eq!(
             parse(&["window", "Editor", "--", "60"]).unwrap().command,
             "--"

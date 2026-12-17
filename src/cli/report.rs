@@ -18,6 +18,7 @@ Input delay:
 
 General options:
   -h, --help        Show this help text and exit.
+  -V, --version     Show the version and exit.
   --parallel <count>  Send to at most <count> targets concurrently (default: 1).
 
 Options must precede <target>.

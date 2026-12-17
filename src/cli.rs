@@ -5,22 +5,31 @@ pub(super) mod shutdown;
 
 use input_pulse::{InputPulse, InputPulseConfig, InputPulseError};
 use interrupt::Interrupt;
-use parse::{help_requested, parse_cli_arguments};
+use parse::{CliCommand, parse_cli_arguments};
 use report::USAGE;
 use std::{fmt, process::ExitCode, thread, time::Duration};
 
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(super) fn run() -> Result<(), CliError> {
-    let arguments: Vec<_> = std::env::args().skip(1).collect();
-    if help_requested(&arguments) {
-        println!("{USAGE}");
-        return Ok(());
-    }
-    let config = match parse_cli_arguments(arguments) {
-        Ok(config) => config,
+    let arguments: Result<Vec<_>, _> = std::env::args_os()
+        .skip(1)
+        .map(|argument| argument.into_string())
+        .collect();
+    let command = arguments
+        .map_err(|_| CliError::NonUnicodeArgument)
+        .and_then(|arguments| parse_cli_arguments(arguments).map_err(CliError::from));
+    let config = match command {
+        Ok(CliCommand::Run(config)) => config,
+        Ok(CliCommand::Help) => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        Ok(CliCommand::Version) => {
+            println!("input-pulse {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
         Err(error) => {
-            let error = CliError::from(error);
             eprintln!("Error: {error}");
             eprintln!("\n{USAGE}");
             return Err(error);
@@ -60,6 +69,7 @@ fn wait_for_worker(pulse: &mut InputPulse, interrupt: &Interrupt) -> Result<(), 
 #[derive(Debug)]
 pub(super) enum CliError {
     Input(InputPulseError),
+    NonUnicodeArgument,
     SignalHandler(ctrlc::Error),
 }
 
@@ -67,7 +77,7 @@ impl CliError {
     pub(super) fn exit_code(&self) -> ExitCode {
         ExitCode::from(match self {
             Self::Input(InputPulseError::Runtime(_)) | Self::SignalHandler(_) => 1,
-            Self::Input(InputPulseError::InvalidArgument(_)) => 2,
+            Self::Input(InputPulseError::InvalidArgument(_)) | Self::NonUnicodeArgument => 2,
             Self::Input(InputPulseError::UnsupportedPlatform(_)) => 3,
             Self::Input(InputPulseError::Environment(_)) => 4,
         })
@@ -84,6 +94,7 @@ impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Input(error) => error.fmt(f),
+            Self::NonUnicodeArgument => write!(f, "arguments must be valid Unicode"),
             Self::SignalHandler(error) => write!(f, "failed to install Ctrl+C handler: {error}"),
         }
     }
