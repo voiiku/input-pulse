@@ -150,6 +150,7 @@ fn version_is_reported_without_starting_input() {
         &["-V"][..],
         &["--version"][..],
         &["--version", "-V"][..],
+        &["--quiet", "--version"][..],
         &["--parallel", "2", "--version"][..],
         &["--version", "screen", "服务器", "你好", "60"][..],
     ] {
@@ -162,6 +163,29 @@ fn version_is_reported_without_starting_input() {
         assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
         assert!(output.stderr.is_empty(), "{args:?}");
     }
+}
+
+#[test]
+fn quiet_does_not_hide_help_or_errors() {
+    let help = Command::new(env!("CARGO_BIN_EXE_input-pulse"))
+        .args(["-q", "--help"])
+        .output()
+        .unwrap();
+    assert_eq!(help.status.code(), Some(0));
+    assert!(String::from_utf8(help.stdout).unwrap().contains("Usage:"));
+    assert!(help.stderr.is_empty());
+
+    let error = Command::new(env!("CARGO_BIN_EXE_input-pulse"))
+        .args(["--quiet", "screen", "worker"])
+        .output()
+        .unwrap();
+    assert_eq!(error.status.code(), Some(2));
+    assert!(error.stdout.is_empty());
+    assert!(
+        String::from_utf8(error.stderr)
+            .unwrap()
+            .contains("missing required")
+    );
 }
 
 #[test]

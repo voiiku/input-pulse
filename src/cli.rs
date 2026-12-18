@@ -19,8 +19,8 @@ pub(super) fn run() -> Result<(), CliError> {
     let command = arguments
         .map_err(|_| CliError::NonUnicodeArgument)
         .and_then(|arguments| parse_cli_arguments(arguments).map_err(CliError::from));
-    let config = match command {
-        Ok(CliCommand::Run(config)) => config,
+    let (config, quiet) = match command {
+        Ok(CliCommand::Run { config, quiet }) => (config, quiet),
         Ok(CliCommand::Help) => {
             println!("{USAGE}");
             return Ok(());
@@ -35,20 +35,20 @@ pub(super) fn run() -> Result<(), CliError> {
             return Err(error);
         }
     };
-    let result = run_input(config);
+    let result = run_input(config, quiet);
     if let Err(error) = &result {
         eprintln!("Error: {error}");
     }
     result
 }
 
-fn run_input(config: InputPulseConfig) -> Result<(), CliError> {
+fn run_input(config: InputPulseConfig, quiet: bool) -> Result<(), CliError> {
     let mut pulse = InputPulse::new(config)?;
-    let interrupt = Interrupt::install().map_err(CliError::SignalHandler)?;
+    let interrupt = Interrupt::install(quiet).map_err(CliError::SignalHandler)?;
     if interrupt.is_stop_requested() {
         return Ok(());
     }
-    pulse.start(report::show_event)?;
+    pulse.start(move |event| report::show_event(event, quiet))?;
     wait_for_worker(&mut pulse, &interrupt)?;
     Ok(())
 }

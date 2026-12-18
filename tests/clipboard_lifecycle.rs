@@ -76,12 +76,15 @@ esac
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
-    fn run(&self, command: &str, fail: bool, parallel: bool) -> std::process::Output {
+    fn run(&self, command: &str, fail: bool, parallel: bool, quiet: bool) -> std::process::Output {
         let mut paths = vec![self.0.clone()];
         paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
         let mut process = Command::new(env!("CARGO_BIN_EXE_input-pulse"));
         if parallel {
             process.args(["--parallel", "2"]);
+        }
+        if quiet {
+            process.arg(if parallel { "--quiet" } else { "-q" });
         }
         process
             .args(["screen", "ip-test", command, "0", "0"])
@@ -107,10 +110,12 @@ impl Drop for Fixture {
 #[test]
 fn startup_snapshot_and_cycle_reads_reach_all_screen_targets() {
     let fixture = Fixture::new();
-    let output = fixture.run("!PASTE_ONCE!|!PASTE!!ENTER!", false, false);
+    let output = fixture.run("!PASTE_ONCE!|!PASTE!!ENTER!", false, false, false);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("stop after test cycles"));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Warning: clipboard text"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Warning: clipboard text"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Warning: command contains"));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("Warning:"));
     assert_eq!(
         fs::read_to_string(fixture.0.join("log")).unwrap(),
         concat!(
@@ -128,10 +133,10 @@ fn startup_snapshot_and_cycle_reads_reach_all_screen_targets() {
 #[test]
 fn startup_clipboard_failure_stops_before_discovery() {
     let fixture = Fixture::new();
-    let output = fixture.run("!PASTE_ONCE!", true, false);
+    let output = fixture.run("!PASTE_ONCE!", true, false, false);
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("clipboard failure"));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Warning: clipboard text"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Warning: clipboard text"));
     assert!(!fixture.0.join("lists").exists());
 }
 
@@ -157,7 +162,7 @@ fn each_clipboard_mode_reads_only_at_its_expected_time() {
         ),
     ] {
         let fixture = Fixture::new();
-        let output = fixture.run(command, false, false);
+        let output = fixture.run(command, false, false, false);
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains("stop after test cycles"));
         assert_eq!(fs::read_to_string(fixture.0.join("log")).unwrap(), expected);
@@ -167,7 +172,7 @@ fn each_clipboard_mode_reads_only_at_its_expected_time() {
 #[test]
 fn parallel_targets_share_clipboard_snapshots_per_cycle() {
     let fixture = Fixture::new();
-    let output = fixture.run("!PASTE_ONCE!|!PASTE!!ENTER!", false, true);
+    let output = fixture.run("!PASTE_ONCE!|!PASTE!!ENTER!", false, true, false);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("stop after test cycles"));
     let log = fs::read_to_string(fixture.0.join("log")).unwrap();
@@ -184,7 +189,28 @@ fn parallel_targets_share_clipboard_snapshots_per_cycle() {
             ]
         );
     }
+
     assert_eq!(&lines[6..8], ["list 3", "read 3"]);
     assert_eq!(lines[10], "list 4");
     assert_eq!(lines.len(), 11);
+}
+
+#[test]
+fn quiet_mode_preserves_warnings_errors_and_clipboard_delivery() {
+    for parallel in [false, true] {
+        let fixture = Fixture::new();
+        let output = fixture.run("!PASTE_ONCE!|!PASTE!!ENTER!", false, parallel, true);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("Warning: clipboard text"));
+        assert!(stderr.contains("Warning: command contains"));
+        assert!(stderr.contains("stop after test cycles"));
+        let log = fs::read_to_string(fixture.0.join("log")).unwrap();
+        for target in ["101.ip-test-one", "102.ip-test-two"] {
+            for value in ["cycle-one", "cycle-two"] {
+                assert!(log.contains(&format!("send {target}: !ENTER!|{value}")));
+            }
+        }
+    }
 }

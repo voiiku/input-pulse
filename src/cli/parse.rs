@@ -3,7 +3,10 @@ use input_pulse::{InputPulseConfig, InputPulseError, InvalidArgumentError, Targe
 pub(super) enum CliCommand {
     Help,
     Version,
-    Run(InputPulseConfig),
+    Run {
+        config: InputPulseConfig,
+        quiet: bool,
+    },
 }
 
 fn help_requested(arguments: &[String]) -> bool {
@@ -34,10 +37,15 @@ pub(super) fn parse_cli_arguments(arguments: Vec<String>) -> Result<CliCommand, 
     let mut arguments = arguments.into_iter().peekable();
     let mut max_concurrent_targets = None;
     let mut show_version = false;
+    let mut quiet = false;
     while let Some(argument) = arguments.peek() {
         match argument.as_str() {
             "-V" | "--version" => {
                 show_version = true;
+                arguments.next();
+            }
+            "-q" | "--quiet" => {
+                quiet = true;
                 arguments.next();
             }
             "--parallel" => {
@@ -110,7 +118,7 @@ pub(super) fn parse_cli_arguments(arguments: Vec<String>) -> Result<CliCommand, 
     Ok(if show_version {
         CliCommand::Version
     } else {
-        CliCommand::Run(config)
+        CliCommand::Run { config, quiet }
     })
 }
 
@@ -121,7 +129,7 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<input_pulse::InputPulseConfig, InputPulseError> {
         match parse_cli_arguments(args.iter().map(|arg| (*arg).to_owned()).collect())? {
-            CliCommand::Run(config) => Ok(config),
+            CliCommand::Run { config, .. } => Ok(config),
             CliCommand::Help | CliCommand::Version => panic!("expected a run configuration"),
         }
     }
@@ -224,7 +232,7 @@ mod tests {
         assert_eq!(parsed.command, "--background");
         let parsed = parse(&["window", "Editor", "--help", "60"]).unwrap();
         assert_eq!(parsed.command, "--help");
-        for command in ["-V", "--version"] {
+        for command in ["-V", "--version", "-q", "--quiet"] {
             let parsed = parse(&["window", "Editor", command, "60"]).unwrap();
             assert_eq!(parsed.command, command);
         }
@@ -238,5 +246,26 @@ mod tests {
                 .command,
             "/home fishing"
         );
+    }
+
+    #[test]
+    fn quiet_is_idempotent_and_combines_with_parallel() {
+        let args = [
+            "-q",
+            "--parallel",
+            "2",
+            "--quiet",
+            "screen",
+            "worker",
+            "x",
+            "60",
+        ];
+        match parse_cli_arguments(args.into_iter().map(str::to_owned).collect()).unwrap() {
+            CliCommand::Run { config, quiet } => {
+                assert!(quiet);
+                assert_eq!(config.max_concurrent_targets, 2);
+            }
+            _ => panic!("expected a run configuration"),
+        }
     }
 }

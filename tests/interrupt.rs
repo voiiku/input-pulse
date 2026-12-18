@@ -33,6 +33,10 @@ impl TestProcess {
     }
 
     fn start_with_streams(mode: &str, parallel: bool, streams: TestStreams) -> Self {
+        Self::start_with_options(mode, parallel, streams, false)
+    }
+
+    fn start_with_options(mode: &str, parallel: bool, streams: TestStreams, quiet: bool) -> Self {
         let dir = std::env::temp_dir().join(format!(
             "input-pulse-interrupt-{}-{}",
             std::process::id(),
@@ -78,6 +82,9 @@ esac
         let mut command = Command::new(env!("CARGO_BIN_EXE_input-pulse"));
         if parallel {
             command.args(["--parallel", "2"]);
+        }
+        if quiet {
+            command.arg("--quiet");
         }
         let stdout = match streams {
             TestStreams::PipedStdoutBlockedStderr => Stdio::piped(),
@@ -290,6 +297,53 @@ fn interrupt_with_blocked_stderr_still_stops_gracefully() {
     assert_eq!(
         process.wait_with_timeout(Duration::from_secs(2)).code(),
         Some(0)
+    );
+}
+
+#[test]
+fn quiet_interrupt_preserves_delivery_failures_and_safety_notice() {
+    for (mode, parallel, expected) in [("blocked", false, 0), ("failure", true, 1)] {
+        let mut process = TestProcess::start_with_options(mode, parallel, TestStreams::Files, true);
+        process.wait_for("sent", |text| {
+            text.lines().count() == if parallel { 2 } else { 1 }
+        });
+        process.interrupt();
+        process.wait_for("stderr", |text| text.contains("Press Ctrl+C again"));
+        process.release();
+        assert_eq!(process.wait().code(), Some(expected));
+        assert_eq!(fs::read_to_string(process.dir.join("stdout")).unwrap(), "");
+        assert_eq!(
+            fs::read_to_string(process.dir.join("sent"))
+                .unwrap()
+                .lines()
+                .count(),
+            if parallel { 2 } else { 1 }
+        );
+        let stderr = process.stderr();
+        assert!(stderr.contains("input may be incomplete"));
+        assert!(!stderr.contains("Stopping after"));
+        if parallel {
+            assert!(stderr.contains("input failed:"));
+            assert!(stderr.contains("simulated delivery failure"));
+        }
+    }
+}
+
+#[test]
+fn quiet_second_interrupt_exits_when_stderr_is_blocked() {
+    let mut process = TestProcess::start_with_options(
+        "blocked",
+        false,
+        TestStreams::PipedStdoutBlockedStderr,
+        true,
+    );
+    process.wait_for("sent", |text| !text.is_empty());
+    process.interrupt();
+    thread::sleep(Duration::from_millis(250));
+    process.interrupt();
+    assert_eq!(
+        process.wait_with_timeout(Duration::from_secs(2)).code(),
+        Some(130)
     );
 }
 
