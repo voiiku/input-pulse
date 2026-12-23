@@ -44,7 +44,7 @@ esac
             "screen",
             r#"#!/bin/sh
 case "$1" in
-    -version) exit 0 ;;
+    -version) printf 'checked\n' > "$TEST_DIR/version"; exit 0 ;;
     -list)
         count=0
         [ ! -f "$TEST_DIR/lists" ] || read -r count < "$TEST_DIR/lists"
@@ -76,7 +76,7 @@ esac
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
-    fn run(&self, command: &str, fail: bool, parallel: bool, quiet: bool) -> std::process::Output {
+    fn command(&self, command: &str, fail: bool, parallel: bool, quiet: bool) -> Command {
         let mut paths = vec![self.0.clone()];
         paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
         let mut process = Command::new(env!("CARGO_BIN_EXE_input-pulse"));
@@ -92,7 +92,12 @@ esac
             .env("PATH", std::env::join_paths(paths).unwrap())
             .env("DISPLAY", ":input-pulse-test")
             .env_remove("WAYLAND_DISPLAY")
-            .env("INPUT_PULSE_CLIPBOARD_FAIL", if fail { "1" } else { "0" })
+            .env("INPUT_PULSE_CLIPBOARD_FAIL", if fail { "1" } else { "0" });
+        process
+    }
+
+    fn run(&self, command: &str, fail: bool, parallel: bool, quiet: bool) -> std::process::Output {
+        self.command(command, fail, parallel, quiet)
             .output()
             .unwrap()
     }
@@ -100,10 +105,34 @@ esac
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        for name in ["xclip", "screen", "reads", "lists", "log"] {
+        for name in ["xclip", "screen", "version", "reads", "lists", "log"] {
             let _ = fs::remove_file(self.0.join(name));
         }
         let _ = fs::remove_dir(&self.0);
+    }
+}
+
+#[test]
+fn failed_warning_output_stops_before_input() {
+    for (command, parallel, quiet) in [
+        ("hello;world", false, false),
+        ("hello;world", true, true),
+        ("!PASTE_ONCE!", false, false),
+        ("!PASTE_ONCE!", true, true),
+    ] {
+        let fixture = Fixture::new();
+        let stderr = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let output = fixture
+            .command(command, false, parallel, quiet)
+            .stderr(stderr)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{command}, quiet={quiet}");
+        assert!(fixture.0.join("version").exists());
+        assert!(!fixture.0.join("log").exists());
     }
 }
 
