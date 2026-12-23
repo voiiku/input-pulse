@@ -12,7 +12,7 @@ pub(super) struct Interrupt {
 }
 
 impl Interrupt {
-    pub(super) fn install() -> Result<Self, ctrlc::Error> {
+    pub(super) fn install(quiet: bool) -> Result<Self, ctrlc::Error> {
         let stop_requested = Arc::new(AtomicBool::new(false));
         let handler_stop_requested = Arc::clone(&stop_requested);
         let main_thread = thread::current();
@@ -24,10 +24,15 @@ impl Interrupt {
             // The notice is best-effort: stderr must not block interrupt handling.
             let _ = thread::Builder::new()
                 .name("interrupt-notice".into())
-                .spawn(|| {
+                .spawn(move || {
+                    let status = if quiet {
+                        ""
+                    } else {
+                        "Stopping after started targets finish. "
+                    };
                     let _ = writeln!(
                         std::io::stderr(),
-                        "\nStopping after started targets finish. Press Ctrl+C again to force exit; input may be incomplete."
+                        "\n{status}Press Ctrl+C again to force exit; input may be incomplete."
                     );
                 });
         })?;
@@ -44,6 +49,6 @@ mod tests {
     #[test]
     fn registration_failure_is_returned() {
         ctrlc::set_handler(|| {}).unwrap();
-        assert!(super::Interrupt::install().is_err());
+        assert!(super::Interrupt::install(false).is_err());
     }
 }

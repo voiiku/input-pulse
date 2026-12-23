@@ -17,26 +17,32 @@ Input delay:
   key-delay-seconds  Wait after each key or text character (default: 0.05).
 
 General options:
-  -h, --help        Show this help text and exit.
-  --parallel <count>  Send to at most <count> targets concurrently (default: 1).
+  -h, --help          Show this help text and exit.
+  -V, --version       Show the version and exit.
+  -q, --quiet         Suppress progress and success messages.
+  --parallel=<count>  Send to at most <count> targets concurrently (default: 1).
 
 Options must precede <target>.
 Press Ctrl+C to stop; press it again to force exit.
 Check https://github.com/voiiku/input-pulse for more information.";
 
-pub(super) fn show_event(event: RunEvent) {
+pub(super) fn show_event(event: RunEvent, quiet: bool) {
     match event {
         RunEvent::CommandSafetyWarning { characters } => {
-            println!(
+            eprintln!(
                 "Warning: command contains potentially unsafe characters {characters:?}. You accept all responsibility for its effects."
             );
         }
 
         RunEvent::ClipboardSafetyWarning => {
-            println!(
+            eprintln!(
                 "Warning: clipboard text is sent to every matching target. Newlines and control characters may execute commands."
             );
         }
+        RunEvent::ParallelTargetFailed { index, name, error } => {
+            eprintln!("Target {}: {name} - input failed: {error}", index + 1);
+        }
+        _ if quiet => {}
         RunEvent::Started => {
             println!("==================================================");
             println!("               Input Pulse");
@@ -73,9 +79,6 @@ pub(super) fn show_event(event: RunEvent) {
                 index + 1
             );
         }
-        RunEvent::ParallelTargetFailed { index, name, error } => {
-            eprintln!("Target {}: {name} - input failed: {error}", index + 1);
-        }
         RunEvent::ExecutionCount {
             count,
             interval_seconds,
@@ -111,10 +114,13 @@ mod tests {
     #[test]
     fn reports_large_intervals_without_panicking() {
         for interval_seconds in [0, 10_000_000_000_000, u64::MAX] {
-            show_event(RunEvent::ExecutionCount {
-                count: 1,
-                interval_seconds,
-            });
+            show_event(
+                RunEvent::ExecutionCount {
+                    count: 1,
+                    interval_seconds,
+                },
+                false,
+            );
         }
     }
 }

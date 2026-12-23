@@ -1,15 +1,18 @@
 use input_pulse::{InputPulseConfig, InputPulseError, InvalidArgumentError, TargetMode};
 
-pub(super) fn help_requested(arguments: &[String]) -> bool {
-    let mut arguments = arguments.iter();
-    while let Some(argument) = arguments.next() {
+pub(super) enum CliCommand {
+    Help,
+    Version,
+    Run {
+        config: InputPulseConfig,
+        quiet: bool,
+    },
+}
+
+fn help_requested(arguments: &[String]) -> bool {
+    for argument in arguments {
         match argument.as_str() {
             "-h" | "--help" => return true,
-            "--parallel" => {
-                if matches!(arguments.next().map(String::as_str), Some("-h" | "--help")) {
-                    return true;
-                }
-            }
             option if option.starts_with('-') => {}
             _ => break,
         }
@@ -17,23 +20,29 @@ pub(super) fn help_requested(arguments: &[String]) -> bool {
     false
 }
 
-pub(super) fn parse_cli_arguments(
-    arguments: impl IntoIterator<Item = String>,
-) -> Result<InputPulseConfig, InputPulseError> {
+pub(super) fn parse_cli_arguments(arguments: Vec<String>) -> Result<CliCommand, InputPulseError> {
     const DEFAULT_KEY_DELAY_SECONDS: f64 = 0.05;
+
+    // Help takes precedence even when another option is invalid.
+    if help_requested(&arguments) {
+        return Ok(CliCommand::Help);
+    }
 
     let mut arguments = arguments.into_iter().peekable();
     let mut max_concurrent_targets = None;
+    let mut show_version = false;
+    let mut quiet = false;
     while let Some(argument) = arguments.peek() {
         match argument.as_str() {
-            "--parallel" => {
+            "-V" | "--version" => show_version = true,
+            "-q" | "--quiet" => quiet = true,
+            option if option.starts_with('-') => {
+                let Some(value) = option.strip_prefix("--parallel=") else {
+                    return Err(InvalidArgumentError::UnsupportedOption(option.to_owned()).into());
+                };
                 if max_concurrent_targets.is_some() {
                     return Err(InvalidArgumentError::InvalidParallel.into());
                 }
-                arguments.next();
-                let value = arguments
-                    .next()
-                    .ok_or(InvalidArgumentError::InvalidParallel)?;
                 let count = value
                     .parse::<usize>()
                     .map_err(|_| InvalidArgumentError::InvalidParallel)?;
@@ -42,11 +51,13 @@ pub(super) fn parse_cli_arguments(
                 }
                 max_concurrent_targets = Some(count);
             }
-            option if option.starts_with('-') => {
-                return Err(InvalidArgumentError::UnsupportedOption(option.to_owned()).into());
-            }
             _ => break,
         }
+        arguments.next();
+    }
+
+    if show_version && arguments.peek().is_none() {
+        return Ok(CliCommand::Version);
     }
 
     let target = arguments
@@ -81,23 +92,31 @@ pub(super) fn parse_cli_arguments(
         return Err(InvalidArgumentError::UnexpectedArgument(extra).into());
     }
 
-    InputPulseConfig::new(
+    let config = InputPulseConfig::new(
         target_mode,
         target_match,
         command,
         interval,
         input_delay,
         max_concurrent_targets.unwrap_or(1),
-    )
+    )?;
+    Ok(if show_version {
+        CliCommand::Version
+    } else {
+        CliCommand::Run { config, quiet }
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{InputPulseError, help_requested, parse_cli_arguments};
-    use input_pulse::TargetMode;
+    use super::{CliCommand, InputPulseError, help_requested, parse_cli_arguments};
+    use input_pulse::{InvalidArgumentError, TargetMode};
 
     fn parse(args: &[&str]) -> Result<input_pulse::InputPulseConfig, InputPulseError> {
-        parse_cli_arguments(args.iter().map(|arg| (*arg).to_owned()))
+        match parse_cli_arguments(args.iter().map(|arg| (*arg).to_owned()).collect())? {
+            CliCommand::Run { config, .. } => Ok(config),
+            CliCommand::Help | CliCommand::Version => panic!("expected a run configuration"),
+        }
     }
 
     #[test]
@@ -105,8 +124,7 @@ mod tests {
         for (args, expected) in [
             (&["--help"][..], true),
             (&["-h", "window"][..], true),
-            (&["--parallel", "2", "--help"][..], true),
-            (&["--parallel", "--help"][..], true),
+            (&["--parallel=2", "--help"][..], true),
             (&["window", "editor", "--help", "60"][..], false),
             (&["window", "editor", "-h", "60"][..], false),
         ] {
@@ -148,28 +166,23 @@ mod tests {
             1
         );
         assert_eq!(
-            parse(&["--parallel", "3", "screen", "worker", "status", "60"])
+            parse(&["--parallel=3", "screen", "worker", "status", "60"])
                 .unwrap()
                 .max_concurrent_targets,
             3
         );
-        for args in [
-            &["--parallel"][..],
-            &["--parallel", "0", "screen", "worker", "status", "60"][..],
-            &["--parallel", "-1", "screen", "worker", "status", "60"][..],
-            &["--parallel", "abc", "screen", "worker", "status", "60"][..],
-            &[
-                "--parallel",
-                "2",
-                "--parallel",
-                "3",
-                "screen",
-                "worker",
-                "status",
-                "60",
-            ][..],
+        for option in [
+            "--parallel=",
+            "--parallel=-1",
+            "--parallel=abc",
+            "--parallel=3=4",
+            "--parallel=18446744073709551616",
         ] {
-            assert!(parse(args).unwrap_err().to_string().contains("--parallel"));
+            assert_eq!(
+                parse(&[option]).unwrap_err(),
+                InputPulseError::InvalidArgument(InvalidArgumentError::InvalidParallel),
+                "{option}"
+            );
         }
     }
 
@@ -198,6 +211,10 @@ mod tests {
         assert_eq!(parsed.command, "--background");
         let parsed = parse(&["window", "Editor", "--help", "60"]).unwrap();
         assert_eq!(parsed.command, "--help");
+        for command in ["-V", "--version", "-q", "--quiet", "--parallel=3"] {
+            let parsed = parse(&["window", "Editor", command, "60"]).unwrap();
+            assert_eq!(parsed.command, command);
+        }
         assert_eq!(
             parse(&["window", "Editor", "--", "60"]).unwrap().command,
             "--"
@@ -208,5 +225,25 @@ mod tests {
                 .command,
             "/home fishing"
         );
+    }
+
+    #[test]
+    fn quiet_is_idempotent_and_combines_with_parallel() {
+        let args = [
+            "-q",
+            "--parallel=2",
+            "--quiet",
+            "screen",
+            "worker",
+            "x",
+            "60",
+        ];
+        match parse_cli_arguments(args.into_iter().map(str::to_owned).collect()).unwrap() {
+            CliCommand::Run { config, quiet } => {
+                assert!(quiet);
+                assert_eq!(config.max_concurrent_targets, 2);
+            }
+            _ => panic!("expected a run configuration"),
+        }
     }
 }
