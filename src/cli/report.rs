@@ -17,10 +17,10 @@ Input delay:
   key-delay-seconds  Wait after each key or text character (default: 0.05).
 
 General options:
-  -h, --help        Show this help text and exit.
-  -V, --version     Show the version and exit.
-  -q, --quiet       Suppress progress and success messages.
-  --parallel <count>  Send to at most <count> targets concurrently (default: 1).
+  -h, --help          Show this help text and exit.
+  -V, --version       Show the version and exit.
+  -q, --quiet         Suppress progress and success messages.
+  --parallel=<count>  Send to at most <count> targets concurrently (default: 1).
 
 Options must precede <target>.
 Press Ctrl+C to stop; press it again to force exit.

@@ -24,7 +24,7 @@ impl fmt::Display for InvalidArgumentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use InvalidArgumentError::*;
         match self {
-            InvalidParallel => f.write_str("--parallel must be specified at most once with a positive integer"),
+            InvalidParallel => f.write_str("--parallel=<count> must be specified at most once with a positive integer"),
             UnsupportedOption(option) => write!(f, "unsupported option: {option}"),
             MissingArguments => f.write_str("missing required positional arguments"),
             UnsupportedTarget(target) => write!(f, "unsupported target: {target}"),

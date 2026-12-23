@@ -127,10 +127,10 @@ fn help_takes_precedence_over_invalid_arguments() {
         vec!["--help", "window", "Minecraft", "!UNKNOWN!", "60"],
         vec!["--help", "screen", "worker", "status", "later"],
         vec!["--help", "unknown", "target", "hello"],
-        vec!["--help", "--parallel", "0"],
+        vec!["--help", "--parallel=0"],
         vec!["--help", "--"],
-        vec!["--parallel", "--help"],
         vec!["--help", "--version", "--unknown"],
+        vec!["--parallel=bad", "--help"],
         vec!["--version", "--help"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_input-pulse"))
@@ -151,7 +151,7 @@ fn version_is_reported_without_starting_input() {
         &["--version"][..],
         &["--version", "-V"][..],
         &["--quiet", "--version"][..],
-        &["--parallel", "2", "--version"][..],
+        &["--parallel=3", "--version"][..],
         &["--version", "screen", "服务器", "你好", "60"][..],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_input-pulse"))
@@ -194,8 +194,8 @@ fn version_does_not_hide_invalid_arguments() {
         &["--parallel", "--version"][..],
         &["--unknown", "--version"][..],
         &["--version", "--unknown"][..],
-        &["--version", "--parallel", "0"][..],
-        &["--version", "--parallel", "2", "--parallel", "3"][..],
+        &["--version", "--parallel=0"][..],
+        &["--version", "--parallel=2", "--parallel=3"][..],
         &["--version", "window", "editor"][..],
         &["--version", "screen", "worker", "status", "later"][..],
         &["--version", "screen", "worker", "!UNKNOWN!", "60"][..],
@@ -291,49 +291,42 @@ fn argument_errors_include_usage_once() {
 
 #[test]
 fn parallel_option_requires_a_positive_integer() {
-    for (args, success) in [
+    for (args, diagnostic) in [
+        (
+            &["--parallel=0", "screen", "worker", "hello", "60"][..],
+            "--parallel=<count> must be specified at most once with a positive integer",
+        ),
         (
             &[
-                "--help",
-                "--parallel",
-                "2",
+                "--parallel=2",
+                "--parallel=3",
                 "screen",
                 "worker",
                 "hello",
                 "60",
             ][..],
-            true,
+            "--parallel=<count> must be specified at most once with a positive integer",
         ),
         (
-            &["--parallel", "0", "screen", "worker", "hello", "60"][..],
-            false,
+            &["--parallel", "2", "screen", "worker", "hello", "60"][..],
+            "unsupported option: --parallel",
         ),
         (
-            &[
-                "--parallel",
-                "2",
-                "--parallel",
-                "3",
-                "screen",
-                "worker",
-                "hello",
-                "60",
-            ][..],
-            false,
+            &["--parallelism=2", "screen", "worker", "hello", "60"][..],
+            "unsupported option: --parallelism=2",
         ),
-        (&["--parallel"][..], false),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_input-pulse"))
             .args(args)
             .output()
             .unwrap();
-        assert_eq!(output.status.success(), success);
-        if !success {
-            assert_eq!(output.status.code(), Some(2));
-            assert!(String::from_utf8_lossy(&output.stderr).starts_with(
-                "Error: --parallel must be specified at most once with a positive integer\n\nUsage:"
-            ));
-        }
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .starts_with(&format!("Error: {diagnostic}\n\nUsage:")),
+            "{args:?}"
+        );
     }
 }
 
@@ -356,7 +349,7 @@ fn background_options_are_rejected() {
 #[test]
 fn macos_rejects_parallel_window_mode() {
     let output = Command::new(env!("CARGO_BIN_EXE_input-pulse"))
-        .args(["--parallel", "2", "window", "Editor", "hello", "60"])
+        .args(["--parallel=2", "window", "Editor", "hello", "60"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(3));

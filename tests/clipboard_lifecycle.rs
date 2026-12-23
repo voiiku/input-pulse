@@ -81,7 +81,7 @@ esac
         paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
         let mut process = Command::new(env!("CARGO_BIN_EXE_input-pulse"));
         if parallel {
-            process.args(["--parallel", "2"]);
+            process.arg("--parallel=2");
         }
         if quiet {
             process.arg(if parallel { "--quiet" } else { "-q" });

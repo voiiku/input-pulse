@@ -10,15 +10,9 @@ pub(super) enum CliCommand {
 }
 
 fn help_requested(arguments: &[String]) -> bool {
-    let mut arguments = arguments.iter();
-    while let Some(argument) = arguments.next() {
+    for argument in arguments {
         match argument.as_str() {
             "-h" | "--help" => return true,
-            "--parallel" => {
-                if matches!(arguments.next().map(String::as_str), Some("-h" | "--help")) {
-                    return true;
-                }
-            }
             option if option.starts_with('-') => {}
             _ => break,
         }
@@ -40,22 +34,15 @@ pub(super) fn parse_cli_arguments(arguments: Vec<String>) -> Result<CliCommand, 
     let mut quiet = false;
     while let Some(argument) = arguments.peek() {
         match argument.as_str() {
-            "-V" | "--version" => {
-                show_version = true;
-                arguments.next();
-            }
-            "-q" | "--quiet" => {
-                quiet = true;
-                arguments.next();
-            }
-            "--parallel" => {
+            "-V" | "--version" => show_version = true,
+            "-q" | "--quiet" => quiet = true,
+            option if option.starts_with('-') => {
+                let Some(value) = option.strip_prefix("--parallel=") else {
+                    return Err(InvalidArgumentError::UnsupportedOption(option.to_owned()).into());
+                };
                 if max_concurrent_targets.is_some() {
                     return Err(InvalidArgumentError::InvalidParallel.into());
                 }
-                arguments.next();
-                let value = arguments
-                    .next()
-                    .ok_or(InvalidArgumentError::InvalidParallel)?;
                 let count = value
                     .parse::<usize>()
                     .map_err(|_| InvalidArgumentError::InvalidParallel)?;
@@ -64,11 +51,9 @@ pub(super) fn parse_cli_arguments(arguments: Vec<String>) -> Result<CliCommand, 
                 }
                 max_concurrent_targets = Some(count);
             }
-            option if option.starts_with('-') => {
-                return Err(InvalidArgumentError::UnsupportedOption(option.to_owned()).into());
-            }
             _ => break,
         }
+        arguments.next();
     }
 
     if show_version && arguments.peek().is_none() {
@@ -125,7 +110,7 @@ pub(super) fn parse_cli_arguments(arguments: Vec<String>) -> Result<CliCommand, 
 #[cfg(test)]
 mod tests {
     use super::{CliCommand, InputPulseError, help_requested, parse_cli_arguments};
-    use input_pulse::TargetMode;
+    use input_pulse::{InvalidArgumentError, TargetMode};
 
     fn parse(args: &[&str]) -> Result<input_pulse::InputPulseConfig, InputPulseError> {
         match parse_cli_arguments(args.iter().map(|arg| (*arg).to_owned()).collect())? {
@@ -139,8 +124,7 @@ mod tests {
         for (args, expected) in [
             (&["--help"][..], true),
             (&["-h", "window"][..], true),
-            (&["--parallel", "2", "--help"][..], true),
-            (&["--parallel", "--help"][..], true),
+            (&["--parallel=2", "--help"][..], true),
             (&["window", "editor", "--help", "60"][..], false),
             (&["window", "editor", "-h", "60"][..], false),
         ] {
@@ -182,28 +166,23 @@ mod tests {
             1
         );
         assert_eq!(
-            parse(&["--parallel", "3", "screen", "worker", "status", "60"])
+            parse(&["--parallel=3", "screen", "worker", "status", "60"])
                 .unwrap()
                 .max_concurrent_targets,
             3
         );
-        for args in [
-            &["--parallel"][..],
-            &["--parallel", "0", "screen", "worker", "status", "60"][..],
-            &["--parallel", "-1", "screen", "worker", "status", "60"][..],
-            &["--parallel", "abc", "screen", "worker", "status", "60"][..],
-            &[
-                "--parallel",
-                "2",
-                "--parallel",
-                "3",
-                "screen",
-                "worker",
-                "status",
-                "60",
-            ][..],
+        for option in [
+            "--parallel=",
+            "--parallel=-1",
+            "--parallel=abc",
+            "--parallel=3=4",
+            "--parallel=18446744073709551616",
         ] {
-            assert!(parse(args).unwrap_err().to_string().contains("--parallel"));
+            assert_eq!(
+                parse(&[option]).unwrap_err(),
+                InputPulseError::InvalidArgument(InvalidArgumentError::InvalidParallel),
+                "{option}"
+            );
         }
     }
 
@@ -232,7 +211,7 @@ mod tests {
         assert_eq!(parsed.command, "--background");
         let parsed = parse(&["window", "Editor", "--help", "60"]).unwrap();
         assert_eq!(parsed.command, "--help");
-        for command in ["-V", "--version", "-q", "--quiet"] {
+        for command in ["-V", "--version", "-q", "--quiet", "--parallel=3"] {
             let parsed = parse(&["window", "Editor", command, "60"]).unwrap();
             assert_eq!(parsed.command, command);
         }
@@ -252,8 +231,7 @@ mod tests {
     fn quiet_is_idempotent_and_combines_with_parallel() {
         let args = [
             "-q",
-            "--parallel",
-            "2",
+            "--parallel=2",
             "--quiet",
             "screen",
             "worker",
