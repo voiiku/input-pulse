@@ -11,17 +11,17 @@ Input Pulse is a CLI and Rust library that periodically sends text and key actio
 
 ### Window input
 
-Window input does not intentionally activate the target window. Applications may ignore synthetic input, so successful dispatch does not guarantee that input is received or processed.
+Window input does not intentionally activate the target window. Applications may ignore synthetic input, so successful dispatch does not guarantee that the input is received or processed.
 
 - **Windows:** Sends keyboard and UTF-16 text messages. Some background shortcuts may not be recognized.
-- **macOS:** Sends input to the target process rather than a specific window. If multiple matching windows belong to the same process, input may be sent repeatedly to one window. The application launching Input Pulse needs Accessibility and Automation permissions. Key actions use an ANSI keyboard mapping.
+- **macOS:** Sends input to the target process rather than to a specific window. If multiple matching windows belong to the same process, input may be sent repeatedly to one window. The application launching Input Pulse must have Accessibility and Automation permissions. Key actions use an ANSI keyboard mapping.
 - **Linux:** Requires X11. See [X11 and SSH](#x11-and-ssh).
 
 ### GNU Screen
 
-The `screen` target requires GNU Screen and works without a graphical session on macOS and Linux. It supports `screen -list` output with or without timestamps; unrecognized formats result in an error.
+The `screen` target requires GNU Screen. If `screen -list` contains an unrecognized line, session discovery fails.
 
-Avoid session names ending with a tab followed by a timestamp-like value, as `screen -list` cannot distinguish that suffix from its timestamp.
+Use session names without newlines. Avoid names ending with a tab followed by a timestamp-like value: GNU Screen's list format cannot reliably distinguish such names from timestamps, and not all ambiguous names can be detected.
 
 ## Installation
 
@@ -54,11 +54,11 @@ Available options:
 - `-h`, `--help`: Display help.
 - `-V`, `--version`: Display the version.
 - `-q`, `--quiet`: Suppress progress and success messages. Warnings and errors are still written to stderr.
-- `--parallel=<count>`: Send input to up to `<count>` targets concurrently. The value must be a positive integer, and the option can be specified only once. Defaults to `1` (sequential input). On macOS, concurrent input is supported for Screen sessions but not window targets.
+- `--parallel=<count>`: Send input to up to `<count>` targets concurrently. The value must be a positive integer, and the option can be specified only once. The default is `1`, which sends input sequentially. On macOS, concurrent input is supported for Screen sessions but not window targets.
 
 After Unicode validation, help takes precedence over other options. Version output requires valid options and, if positional arguments are provided, a complete valid configuration. Neither option checks runtime requirements or starts input.
 
-The CLI runs in the foreground and prints its process ID when input starts, unless quiet mode is enabled. In parallel mode, targets start on a best-effort basis rather than simultaneously. Each target receives input in order; targets beyond the concurrency limit wait for an available slot. The next cycle starts after all targets in the current cycle finish.
+The CLI runs in the foreground and prints its process ID when input starts, unless quiet mode is enabled. In parallel mode, targets start on a best-effort basis rather than simultaneously. Each target receives input in order; targets beyond the concurrency limit wait for an available slot. The next cycle starts only after all targets in the current cycle finish.
 
 Quote `<target-match>` and `<command>` as required by your shell; Windows CMD uses double quotes. Input Pulse does not append Enter or a newline automatically. Include `!ENTER!` when needed.
 
@@ -76,11 +76,14 @@ input-pulse window "Example Editor" "hello" 60
 input-pulse window "Example Editor" 'hello' 60
 ```
 
-**Linux or macOS** — send a command to matching Screen sessions every 60 seconds, with a 0.01-second key delay:
+**Linux or macOS** — send text containing a newline, a literal `\n`, and `^C` to matching Screen sessions every 60 seconds:
 
 ```sh
-input-pulse screen "worker_" 'status!ENTER!' 60 0.01
+input-pulse screen "worker_" 'first line
+literal \n and ^C' 60 0.01
 ```
+
+The actual newline sends a line feed (`0x0a`), which may submit a command depending on the program running in the session. The characters `\n` and `^C` are sent literally.
 
 **Linux or macOS** — send input to up to three Screen sessions concurrently:
 
@@ -97,7 +100,7 @@ Warnings and errors are written to stderr. If the CLI cannot write a safety warn
 | Code | Meaning |
 | --- | --- |
 | `0` | Success, including help and version output. |
-| `1` | Runtime, input-delivery, or output error. This includes clipboard errors and target connections lost after the startup check. |
+| `1` | Runtime, input-delivery, or output error, including clipboard errors and target connections lost after the startup check. |
 | `2` | Invalid arguments or configuration. |
 | `3` | Unsupported platform or operation, such as Wayland window input or concurrent window input on macOS. |
 | `4` | Required startup component unavailable, such as GNU Screen or the X11 display. |
@@ -111,7 +114,7 @@ Add Input Pulse to your project:
 cargo add input-pulse
 ```
 
-`InputPulseConfig::new` takes the target, match string, command, interval in seconds, key delay in seconds, and maximum number of concurrent targets. Use `1` for sequential input.
+`InputPulseConfig::new` takes the target mode, match string, command, interval in seconds, key delay in seconds, and maximum number of concurrent targets. Set the last argument to `1` for sequential input.
 
 ```rust
 use input_pulse::{InputPulse, InputPulseConfig, TargetMode};
@@ -129,22 +132,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut pulse = InputPulse::new(config)?;
     pulse.start(|_| {})?;
 
-    // Keep the worker running while the host application needs input.
-    // Stop it when input is no longer needed.
+    // Keep the host running while input is needed.
+    std::thread::sleep(std::time::Duration::from_secs(65));
     pulse.stop()?;
     Ok(())
 }
 ```
 
-Pass an empty callback (`|_| {}`) to ignore events. For event types, callback behavior, and a complete matching example, see [Event handling](docs/event.md).
+Pass an empty callback (`|_| {}`) to ignore events. For available event types and a complete event-handling example, see [Event handling](docs/event.md).
 
 #### Worker lifecycle
 
 - `is_running()` reports whether the worker thread is alive, not whether input was delivered.
-- `stop()` requests a stop, wakes interval waits, finishes input for started targets, skips targets still waiting for a slot, and joins the worker. A target racing with the stop request may still start.
+- `stop()` requests a stop, wakes interval waits, finishes input for targets that have started, skips targets still waiting for a slot, and joins the worker. A target racing with the stop request may still start.
 - `wait()` joins the worker without requesting a stop.
 
-Both `stop()` and `wait()` return worker errors or panics. Call one before restarting or dropping the instance if you need to confirm that the worker has terminated. Dropping the instance only requests a stop; it does not wait. System calls and callbacks cannot be interrupted, so stopping may take time. In async applications, run blocking operations on a blocking task.
+Both `stop()` and `wait()` return worker errors or panics. Call one before restarting or dropping the instance if you need to confirm that the worker has terminated. Dropping the instance only requests a stop; it does not wait for the worker to finish. System calls and callbacks cannot be interrupted, so stopping may take time. In async applications, run blocking operations on a blocking task.
 
 ## Input actions
 
@@ -166,6 +169,8 @@ Clipboard text may contain secrets, newlines, or control characters that submit 
 ### Input actions with GNU Screen
 
 For `screen`, key actions are sent as terminal bytes rather than GUI events. `!ENTER!` sends a carriage return (`0x0d`), and `!CTRL+A!` sends `0x01`; their effects depend on the program running in the session.
+
+Text and clipboard contents are escaped automatically for Screen; do not add Screen-specific escaping.
 
 Only supported ASCII `CTRL` combinations are accepted. `SHIFT`, `ALT`, `COMMAND`, and NUL are rejected. Set `key-delay-seconds` to `0` to send input in chunks without splitting UTF-8 characters. An error may occur after some input has already been sent.
 

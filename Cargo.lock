@@ -237,7 +237,7 @@ dependencies = [
 
 [[package]]
 name = "input-pulse"
-version = "0.2.0-preview.3"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "core-graphics",
