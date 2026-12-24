@@ -49,10 +49,24 @@ fn parse_screen_sessions(
     session_match: &str,
 ) -> Result<Vec<ScreenSessionInfo>, RuntimeError> {
     let mut recognized = false;
-    let sessions = output
-        .lines()
-        .filter_map(|line| {
-            let (session, status) = line.trim_start().rsplit_once('\t')?;
+    let mut sessions = Vec::new();
+    for line in output.lines() {
+        let line = line.trim_start();
+        if line.is_empty()
+            || matches!(
+                line,
+                "There are screens on:" | "There is a screen on:" | "There are several screens on:"
+            )
+            || line.split_once(' ').is_some_and(|(count, rest)| {
+                !count.is_empty()
+                    && count.bytes().all(|byte| byte.is_ascii_digit())
+                    && (rest.starts_with("Socket in ") || rest.starts_with("Sockets in "))
+            })
+        {
+            continue;
+        }
+        let session = (|| {
+            let (session, status) = line.rsplit_once('\t')?;
             let status = status.trim();
             if !status.starts_with('(') || !status.ends_with(')') || is_timestamp(status) {
                 return None;
@@ -65,13 +79,17 @@ fn parse_screen_sessions(
             if pid.is_empty() || !pid.bytes().all(|byte| byte.is_ascii_digit()) || name.is_empty() {
                 return None;
             }
-            recognized = true;
-            name.contains(session_match).then(|| ScreenSessionInfo {
+            Some(ScreenSessionInfo {
                 id: session.to_owned(),
                 name: name.to_owned(),
             })
-        })
-        .collect();
+        })()
+        .ok_or_else(|| RuntimeError::ScreenListUnrecognized(output.trim().to_owned()))?;
+        recognized = true;
+        if session.name.contains(session_match) {
+            sessions.push(session);
+        }
+    }
     if recognized {
         Ok(sessions)
     } else {
@@ -185,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn ignores_lines_without_a_valid_session_id() {
+    fn rejects_lines_without_a_valid_session_id() {
         let output = concat!(
             "There are screens on:\n",
             "\tinvalid.fb\t(10/29/2026 09:11:12 PM)\t(Detached)\n",
@@ -197,5 +215,19 @@ mod tests {
             "No Sockets found in /run/screen/S-user.\n",
         );
         assert!(parse_screen_sessions(output, "").is_err());
+    }
+
+    #[test]
+    fn rejects_unrecognized_lines_even_when_other_sessions_match() {
+        for output in [
+            "There are screens on:\n\t123.fb\nother\t(Detached)\n\t456.fb\t(Detached)\n2 Sockets in /tmp/screen.\n",
+            "There are screens on:\n\t456.fb\t(Detached)\n\t123.fb\nother\t(Detached)\n2 Sockets in /tmp/screen.\n",
+            "There are screens on:\n\t456.fb\t(Detached)\n\t123.fb\ttruncated status\n2 Sockets in /tmp/screen.\n",
+        ] {
+            assert!(matches!(
+                parse_screen_sessions(output, "fb"),
+                Err(crate::RuntimeError::ScreenListUnrecognized(_))
+            ));
+        }
     }
 }

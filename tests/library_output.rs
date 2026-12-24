@@ -63,6 +63,10 @@ case "$1" in
             printf 'unrecognized screen output\n'
             exit 0
         fi
+        if [ "$INPUT_PULSE_LIBRARY_OUTPUT_TEST_MODE" = "partially_unrecognized_list" ]; then
+            printf 'There are screens on:\n\t123.input-pulse-output-test\t(Detached)\n\t456.input-pulse-output-test\nextra\t(Detached)\n2 Sockets in /tmp/screen.\n'
+            exit 0
+        fi
         if [ "$INPUT_PULSE_LIBRARY_OUTPUT_TEST_MODE" = "invalid_utf8_list" ]; then
             printf '\377\n'
             exit 0
@@ -101,6 +105,7 @@ esac
         "waiting_stop",
         "list_failure",
         "unrecognized_list",
+        "partially_unrecognized_list",
         "invalid_utf8_list",
     ] {
         let output = Command::new(std::env::current_exe().unwrap())
@@ -309,6 +314,12 @@ fn run_probe(mode: &str) {
             assert!(error.contains("unrecognized screen output"));
             assert!(events.contains(&RunEvent::Started));
             assert!(!events.contains(&RunEvent::NoTargetFound));
+        }
+        "partially_unrecognized_list" => {
+            assert!(error.contains("unrecognized GNU screen session list"));
+            assert!(events.contains(&RunEvent::Started));
+            assert!(!events.contains(&RunEvent::NoTargetFound));
+            assert!(!events.contains(&RunEvent::CommandStarted));
         }
         "invalid_utf8_list" => {
             assert!(error.contains("GNU screen session list was not valid UTF-8"));
