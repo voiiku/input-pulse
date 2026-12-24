@@ -5,7 +5,7 @@ use std::time::Duration;
 
 pub(crate) fn find_windows(title_match: &str) -> Result<Vec<WindowInfo>, RuntimeError> {
     use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt};
+    use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt, MapState};
 
     let (connection, screen_num) = x11rb::connect(None).map_err(super::x11_error)?;
     let root = connection.setup().roots[screen_num].root;
@@ -65,6 +65,14 @@ pub(crate) fn find_windows(title_match: &str) -> Result<Vec<WindowInfo>, Runtime
             .to_owned();
 
         if !title.is_empty() && title.contains(title_match) {
+            let attributes = connection
+                .get_window_attributes(window)
+                .map_err(super::x11_error)?
+                .reply()
+                .map_err(super::x11_error)?;
+            if attributes.map_state != MapState::VIEWABLE {
+                continue;
+            }
             matching_windows.push(WindowInfo {
                 handle: window as usize,
                 title,
@@ -347,7 +355,10 @@ mod tests {
             connection::Connection,
             protocol::{
                 Event,
-                xproto::{AtomEnum, ConnectionExt, CreateWindowAux, InputFocus, WindowClass},
+                xproto::{
+                    AtomEnum, ConnectionExt, CreateWindowAux, InputFocus, MapState, PropMode,
+                    WindowClass,
+                },
             },
             wrapper::ConnectionExt as _,
         };
@@ -358,13 +369,13 @@ mod tests {
         );
         let (connection, screen_num) = x11rb::connect(None).unwrap();
         let root = connection.setup().roots[screen_num].root;
-        let create_window = |title: &str| {
+        let create_window = |title: &str, parent, mapped| {
             let window = connection.generate_id().unwrap();
             connection
                 .create_window(
                     COPY_DEPTH_FROM_PARENT,
                     window,
-                    root,
+                    parent,
                     0,
                     0,
                     100,
@@ -379,7 +390,7 @@ mod tests {
                 .unwrap();
             connection
                 .change_property8(
-                    x11rb::protocol::xproto::PropMode::REPLACE,
+                    PropMode::REPLACE,
                     window,
                     AtomEnum::WM_NAME,
                     AtomEnum::STRING,
@@ -388,12 +399,34 @@ mod tests {
                 .unwrap()
                 .check()
                 .unwrap();
-            connection.map_window(window).unwrap().check().unwrap();
+            if mapped {
+                connection.map_window(window).unwrap().check().unwrap();
+            }
             window
         };
-        let first = create_window("Input Pulse Same Title");
-        let second = create_window("Input Pulse Same Title");
-        let decoy = create_window("Input Pulse Unrelated");
+        let first = create_window("Input Pulse Same Title", root, true);
+        let second = create_window("Input Pulse Same Title", root, true);
+        let hidden = create_window("Input Pulse Same Title", root, false);
+        let hidden_child = create_window("Input Pulse Same Title", hidden, true);
+        let decoy = create_window("Input Pulse Unrelated", root, true);
+        assert_eq!(
+            connection
+                .get_window_attributes(hidden)
+                .unwrap()
+                .reply()
+                .unwrap()
+                .map_state,
+            MapState::UNMAPPED
+        );
+        assert_eq!(
+            connection
+                .get_window_attributes(hidden_child)
+                .unwrap()
+                .reply()
+                .unwrap()
+                .map_state,
+            MapState::UNVIEWABLE
+        );
         connection
             .set_input_focus(InputFocus::PARENT, decoy, CURRENT_TIME)
             .unwrap()
@@ -407,6 +440,36 @@ mod tests {
             windows
                 .iter()
                 .any(|window| window.handle == second as usize)
+        );
+        let client_list = connection
+            .intern_atom(false, b"_NET_CLIENT_LIST")
+            .unwrap()
+            .reply()
+            .unwrap()
+            .atom;
+        connection
+            .change_property32(
+                PropMode::REPLACE,
+                root,
+                client_list,
+                AtomEnum::WINDOW,
+                &[hidden, first, hidden_child, second],
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+        let windows = super::super::find_windows("Input Pulse Same Title").unwrap();
+        connection
+            .delete_property(root, client_list)
+            .unwrap()
+            .check()
+            .unwrap();
+        assert_eq!(
+            windows
+                .iter()
+                .map(|window| window.handle)
+                .collect::<Vec<_>>(),
+            vec![first as usize, second as usize]
         );
         let mut events = Vec::new();
         dispatch::send_to_windows(
