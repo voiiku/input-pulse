@@ -53,11 +53,11 @@ fn dispatch_input(
             _ => Cow::Owned(input.iter().map(Cow::as_ref).collect::<String>()),
         };
         for (index, chunk) in screen_chunks(&input).enumerate() {
-            send(chunk, index + 1)?;
+            send(&escape_screen_input(chunk), index + 1)?;
         }
     } else {
         for (index, step) in input.iter().enumerate() {
-            send(step.as_ref(), index + 1)?;
+            send(&escape_screen_input(step), index + 1)?;
             std::thread::sleep(delay);
         }
     }
@@ -71,9 +71,15 @@ fn screen_chunks(mut input: &str) -> impl Iterator<Item = &str> {
             return None;
         }
 
-        let mut end = input.len().min(SCREEN_STUFF_CHUNK_BYTES);
-        while !input.is_char_boundary(end) {
-            end -= 1;
+        let mut end = 0;
+        let mut encoded_len = 0;
+        for character in input.chars() {
+            let size = character.len_utf8() + usize::from(matches!(character, '\\' | '^'));
+            if encoded_len + size > SCREEN_STUFF_CHUNK_BYTES {
+                break;
+            }
+            encoded_len += size;
+            end += character.len_utf8();
         }
         if end < input.len() {
             // Keep the longest supported terminal escape sequences together.
@@ -88,6 +94,27 @@ fn screen_chunks(mut input: &str) -> impl Iterator<Item = &str> {
         input = rest;
         Some(chunk)
     })
+}
+
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+fn escape_screen_input(input: &str) -> Cow<'_, str> {
+    match input {
+        "\\" => return Cow::Borrowed("\\\\"),
+        "^" => return Cow::Borrowed("\\^"),
+        _ => {}
+    }
+    let Some(first) = input.find(['\\', '^']) else {
+        return Cow::Borrowed(input);
+    };
+    let mut escaped = String::with_capacity(input.len() + 1);
+    escaped.push_str(&input[..first]);
+    for character in input[first..].chars() {
+        if matches!(character, '\\' | '^') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    Cow::Owned(escaped)
 }
 
 #[cfg(test)]
@@ -183,5 +210,40 @@ mod tests {
         .unwrap_err();
         assert_eq!(error, crate::RuntimeError::ClipboardNul);
         assert_eq!(sent, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn escapes_screen_metacharacters_without_changing_control_bytes() {
+        let steps = vec!["a\\n^C".into(), "\x03\x1b[A\r".into()];
+        for delay in [Duration::ZERO, Duration::from_nanos(1)] {
+            let mut sent = String::new();
+            dispatch_input(&steps, delay, |chunk, _| {
+                sent.push_str(chunk);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(sent, "a\\\\n\\^C\x03\x1b[A\r");
+        }
+    }
+
+    #[test]
+    fn escaped_chunks_respect_the_screen_limit() {
+        let input = format!("{}你\x1b[3~{}", "^".repeat(255), "\\".repeat(300));
+        let mut sent = Vec::new();
+        dispatch_input(&[input.into()], Duration::ZERO, |chunk, _| {
+            sent.push(chunk.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert!(sent.len() > 2);
+        assert!(
+            sent.iter()
+                .all(|chunk| chunk.len() <= SCREEN_STUFF_CHUNK_BYTES)
+        );
+        assert!(sent.iter().any(|chunk| chunk.contains("\x1b[3~")));
+        assert_eq!(
+            sent.concat(),
+            format!("{}你\x1b[3~{}", "\\^".repeat(255), "\\\\".repeat(300))
+        );
     }
 }
